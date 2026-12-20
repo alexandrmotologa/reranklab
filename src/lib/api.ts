@@ -1,0 +1,177 @@
+import type {
+  BenchmarkSuiteResponse,
+  ChunkItem,
+  CollectionSummary,
+  CompareResponse,
+  EvalQueryItem,
+  HealthResponse,
+  IngestDocumentResponse,
+  RerankerMode,
+  SavedRunItem,
+} from "./types";
+
+const WORKSPACE_KEY = "reranklab_workspace_id";
+
+export function getWorkspaceId(): string {
+  if (typeof window === "undefined") return "ws_ssr_default";
+  try {
+    const existing = window.localStorage.getItem(WORKSPACE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const bytes = new Uint8Array(8);
+    window.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const created = `ws_${hex}`;
+    window.localStorage.setItem(WORKSPACE_KEY, created);
+    return created;
+  } catch {
+    return "ws_default_local";
+  }
+}
+
+async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type") && init?.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  headers.set("X-Workspace-Id", getWorkspaceId());
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let message = `Request failed (${res.status}).`;
+    try {
+      const payload = (await res.json()) as { detail?: unknown };
+      if (typeof payload.detail === "string" && payload.detail.trim()) {
+        message = payload.detail;
+      }
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
+
+export function fetchHealth(): Promise<HealthResponse> {
+  return apiRequest<HealthResponse>("/api/health");
+}
+
+export function fetchCollections(): Promise<CollectionSummary[]> {
+  return apiRequest<CollectionSummary[]>("/api/collections");
+}
+
+export function fetchChunks(collectionId: string): Promise<ChunkItem[]> {
+  return apiRequest<ChunkItem[]>(`/api/collections/${encodeURIComponent(collectionId)}/chunks`);
+}
+
+export function fetchQueries(collectionId: string): Promise<EvalQueryItem[]> {
+  return apiRequest<EvalQueryItem[]>(`/api/collections/${encodeURIComponent(collectionId)}/queries`);
+}
+
+export function runCompare(payload: {
+  collection_id: string;
+  query_text: string;
+  eval_query_id?: string | null;
+  k_cutoff: number;
+  candidate_pool: number;
+  rrf_k: number;
+  w_vec: number;
+  w_lex: number;
+  reranker_mode: RerankerMode;
+}): Promise<CompareResponse> {
+  return apiRequest<CompareResponse>("/api/compare", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runBenchmarkSuite(payload: {
+  collection_id: string;
+  k_cutoff: number;
+  candidate_pool: number;
+  rrf_k: number;
+  w_vec: number;
+  w_lex: number;
+  reranker_mode: RerankerMode;
+}): Promise<BenchmarkSuiteResponse> {
+  return apiRequest<BenchmarkSuiteResponse>("/api/benchmarks/run", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchBenchmarkRuns(collectionId?: string): Promise<SavedRunItem[]> {
+  const qs = collectionId ? `?collection_id=${encodeURIComponent(collectionId)}` : "";
+  return apiRequest<SavedRunItem[]>(`/api/benchmarks/runs${qs}`);
+}
+
+export function ingestDocument(payload: {
+  collection_id: string;
+  doc_title: string;
+  content: string;
+  use_llm_context: boolean;
+}): Promise<IngestDocumentResponse> {
+  return apiRequest<IngestDocumentResponse>("/api/corpus/ingest", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteDocument(collectionId: string, docId: string): Promise<{ deleted_chunks: number }> {
+  return apiRequest<{ deleted_chunks: number }>(
+    `/api/corpus/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function createEvalQuery(payload: {
+  collection_id: string;
+  query_text: string;
+  failure_mode: string;
+  expected_chunk_ids: string[];
+  graded_relevance: Record<string, number>;
+  notes: string;
+}): Promise<EvalQueryItem> {
+  return apiRequest<EvalQueryItem>("/api/queries", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteEvalQuery(queryId: string): Promise<{ deleted: number }> {
+  return apiRequest<{ deleted: number }>(`/api/queries/${encodeURIComponent(queryId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function formatFailureModeLabel(mode: string | null): string {
+  switch (mode) {
+    case "contextless_chunk":
+      return "Contextless chunk";
+    case "exact_identifier":
+      return "Exact identifier";
+    case "pronoun_orphan":
+      return "Pronoun orphan";
+    case "semantic_paraphrase":
+      return "Semantic paraphrase";
+    case "custom":
+      return "Custom query";
+    default:
+      return mode ? mode.replace(/_/g, " ") : "Free-text query";
+  }
+}
+
+export function formatMetric(value: number | null | undefined, digits = 3): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "N/A";
+  return value.toFixed(digits);
+}
+
+export function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "N/A";
+  return `${(value * 100).toFixed(1)}%`;
+}
