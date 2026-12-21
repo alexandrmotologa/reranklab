@@ -1,5 +1,6 @@
 export type StrategyId = "dense" | "bm25" | "hybrid_rrf" | "contextual_rerank";
 export type RerankerMode = "deterministic" | "cohere" | "gemini";
+export type RankStatus = "improved" | "dropped" | "same" | "recovered" | "missed";
 
 export const STRATEGY_ORDER: StrategyId[] = [
   "dense",
@@ -39,6 +40,7 @@ export interface ChunkItem {
   enriched_text: string;
   entities: string[];
   token_count: number;
+  context_prefix_tokens: number;
   is_seeded: boolean;
 }
 
@@ -55,6 +57,7 @@ export interface EvalQueryItem {
 
 export interface RerankBreakdown {
   exact_id_match: number;
+  has_query_identifiers: boolean;
   phrase_proximity: number;
   idf_coverage: number;
   section_alignment: number;
@@ -62,6 +65,7 @@ export interface RerankBreakdown {
   constraint_match: number;
   weighted_total: number;
   external_score: number | null;
+  external_omitted: boolean;
   matched_terms: string[];
 }
 
@@ -74,6 +78,7 @@ export interface RankedChunkHit {
   context_prefix: string;
   entities: string[];
   token_count: number;
+  context_prefix_tokens: number;
   rank: number;
   dense_rank: number | null;
   bm25_rank: number | null;
@@ -117,14 +122,18 @@ export interface TokenEfficiencySummary {
   top_k: number;
   raw_pool_tokens: number;
   reranked_topk_tokens: number;
+  context_prefix_topk_tokens: number;
+  contextual_topk_tokens: number;
   saved_tokens: number;
   savings_pct: number;
+  contextual_savings_pct: number;
 }
 
 export interface CompareResponse {
   collection_id: string;
   query_text: string;
   eval_query_id: string | null;
+  eval_query_notes: string | null;
   failure_mode: string | null;
   has_ground_truth: boolean;
   expected_chunk_ids: string[];
@@ -139,6 +148,7 @@ export interface CompareResponse {
   reranker_fallback_reason: string | null;
   storage_backend: string;
   lexical_engine: string;
+  db_latency_ms: number;
   zero_lexical_match: boolean;
   token_efficiency: TokenEfficiencySummary;
   strategies: Record<StrategyId, StrategyResult>;
@@ -170,12 +180,17 @@ export interface QueryAblationRow {
   rrf_first_rank: number | null;
   ctx_rerank_first_rank: number | null;
   rank_lift_vs_dense: number | null;
+  rank_status: RankStatus;
   dense_ndcg_at_5: number;
   bm25_ndcg_at_5: number;
   rrf_ndcg_at_5: number;
   ctx_rerank_ndcg_at_5: number;
+  dense_ndcg_at_k: number;
+  ctx_rerank_ndcg_at_k: number;
+  ctx_rerank_recall_at_k: number;
   ctx_rerank_mrr: number;
   token_savings_pct: number;
+  contextual_savings_pct: number;
 }
 
 export interface BenchmarkSuiteResponse {
@@ -190,7 +205,9 @@ export interface BenchmarkSuiteResponse {
   active_reranker_mode: RerankerMode;
   storage_backend: string;
   lexical_engine: string;
+  db_latency_ms: number;
   avg_token_savings_pct: number;
+  avg_contextual_savings_pct: number;
   aggregates: Record<StrategyId, AggregateStrategyMetrics>;
   per_query: QueryAblationRow[];
 }

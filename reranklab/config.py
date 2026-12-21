@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 from dataclasses import dataclass
 
 EMBEDDING_DIM = 384
@@ -48,6 +49,10 @@ RERANK_WEIGHTS: dict[str, float] = {
     "constraint_match": 0.08,
 }
 
+# Calibration mapping raw cosine similarity from [-0.10, 0.75] into [0.0, 1.0]
+DENSE_NORM_OFFSET = 0.10
+DENSE_NORM_SCALE = 0.85
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -61,6 +66,7 @@ class Settings:
     gemini_model: str
     ip_salt: str
     allowed_origins: tuple[str, ...]
+    trust_proxy_headers: bool = False
 
     @property
     def use_supabase(self) -> bool:
@@ -96,6 +102,10 @@ def load_settings() -> Settings:
     allowed = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
 
     sqlite_default = "/tmp/reranklab.db" if os.getenv("VERCEL") == "1" else ".reranklab/reranklab.db"
+    env_salt = os.getenv("RERANKLAB_IP_SALT", "").strip()
+    ip_salt = env_salt or secrets.token_hex(16)
+    trust_proxy_raw = os.getenv("RERANKLAB_TRUST_PROXY", "").strip().lower()
+    trust_proxy = trust_proxy_raw in ("1", "true", "yes") or os.getenv("VERCEL") == "1"
 
     return Settings(
         env=env,
@@ -106,8 +116,9 @@ def load_settings() -> Settings:
         cohere_api_key=os.getenv("COHERE_API_KEY", "").strip(),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
-        ip_salt=os.getenv("RERANKLAB_IP_SALT", "reranklab-local-salt").strip(),
+        ip_salt=ip_salt,
         allowed_origins=allowed,
+        trust_proxy_headers=trust_proxy,
     )
 
 

@@ -5,6 +5,7 @@ import { DownloadSimple, Play, Printer, WarningCircle } from "@phosphor-icons/re
 import { MetricBarChart } from "@/components/MetricBarChart";
 import { RankLiftBadge } from "@/components/RankLiftBadge";
 import {
+  escapeCsvCell,
   fetchBenchmarkRuns,
   fetchCollections,
   fetchHealth,
@@ -19,22 +20,14 @@ import type {
 } from "@/lib/types";
 import { STRATEGY_ORDER } from "@/lib/types";
 
-function escapeCsvCell(value: string | number | null | undefined): string {
-  const s = value === null || value === undefined ? "" : String(value);
-  if (/[",\n]/.test(s)) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
-}
-
 export default function BenchmarksPage() {
   const [collections, setCollections] = useState<CollectionSummary[]>([]);
   const [selectedCollection, setSelectedCollection] = useState<string>("");
-  const [kCutoff, setKCutoff] = useState<number>(5);
-  const [candidatePool, setCandidatePool] = useState<number>(15);
-  const [rrfK, setRrfK] = useState<number>(60);
-  const [wVec, setWVec] = useState<number>(1.0);
-  const [wLex, setWLex] = useState<number>(1.0);
+  const [kCutoff, setKCutoff] = useState<string>("5");
+  const [candidatePool, setCandidatePool] = useState<string>("15");
+  const [rrfK, setRrfK] = useState<string>("60");
+  const [wVec, setWVec] = useState<string>("1.0");
+  const [wLex, setWLex] = useState<string>("1.0");
   const [rerankerMode, setRerankerMode] = useState<RerankerMode>("deterministic");
   const [availableRerankers, setAvailableRerankers] = useState<RerankerMode[]>(["deterministic"]);
 
@@ -52,19 +45,41 @@ export default function BenchmarksPage() {
     }
   }, []);
 
+  const parseBoundedParams = useCallback(() => {
+    const k = Math.max(1, Math.min(20, Math.round(Number(kCutoff) || 5)));
+    const pool = Math.max(k, Math.min(40, Math.round(Number(candidatePool) || 15)));
+    const kr = Math.max(1, Math.min(200, Math.round(Number(rrfK) || 60)));
+    const parsedVec = Number(wVec);
+    const parsedLex = Number(wLex);
+    const wv = Number.isFinite(parsedVec) ? Math.max(0, Math.min(2, parsedVec)) : 1.0;
+    const wl = Number.isFinite(parsedLex) ? Math.max(0, Math.min(2, parsedLex)) : 1.0;
+    return { k, pool, kr, wv, wl };
+  }, [candidatePool, kCutoff, rrfK, wLex, wVec]);
+
   const executeSuite = useCallback(
     async (colId: string) => {
       if (!colId) return;
+      const { k, pool, kr, wv, wl } = parseBoundedParams();
+      if (wv === 0 && wl === 0) {
+        setError("Set at least one RRF weight (w_vec or w_lex) above 0.");
+        return;
+      }
+      setKCutoff(String(k));
+      setCandidatePool(String(pool));
+      setRrfK(String(kr));
+      setWVec(wv.toFixed(1));
+      setWLex(wl.toFixed(1));
+
       setLoading(true);
       setError(null);
       try {
         const res = await runBenchmarkSuite({
           collection_id: colId,
-          k_cutoff: kCutoff,
-          candidate_pool: Math.max(candidatePool, kCutoff),
-          rrf_k: rrfK,
-          w_vec: wVec,
-          w_lex: wLex,
+          k_cutoff: k,
+          candidate_pool: pool,
+          rrf_k: kr,
+          w_vec: wv,
+          w_lex: wl,
           reranker_mode: rerankerMode,
         });
         setSuite(res);
@@ -75,7 +90,7 @@ export default function BenchmarksPage() {
         setLoading(false);
       }
     },
-    [candidatePool, kCutoff, loadHistory, rerankerMode, rrfK, wLex, wVec],
+    [loadHistory, parseBoundedParams, rerankerMode],
   );
 
   useEffect(() => {
@@ -112,17 +127,19 @@ export default function BenchmarksPage() {
       "query_id",
       "failure_mode",
       "query_text",
+      "k_cutoff",
       "dense_first_rank",
       "bm25_first_rank",
       "rrf_first_rank",
       "ctx_rerank_first_rank",
+      "rank_status",
       "rank_lift_vs_dense",
-      "dense_ndcg_at_5",
-      "bm25_ndcg_at_5",
-      "rrf_ndcg_at_5",
-      "ctx_rerank_ndcg_at_5",
+      "dense_ndcg_at_k",
+      "ctx_rerank_ndcg_at_k",
+      "ctx_rerank_recall_at_k",
       "ctx_rerank_mrr",
-      "token_savings_pct",
+      "raw_token_savings_pct",
+      "contextual_token_savings_pct",
     ];
     const lines = [header.join(",")];
     for (const row of suite.per_query) {
@@ -131,17 +148,19 @@ export default function BenchmarksPage() {
           row.query_id,
           row.failure_mode,
           row.query_text,
+          suite.k_cutoff,
           row.dense_first_rank,
           row.bm25_first_rank,
           row.rrf_first_rank,
           row.ctx_rerank_first_rank,
+          row.rank_status,
           row.rank_lift_vs_dense,
-          row.dense_ndcg_at_5,
-          row.bm25_ndcg_at_5,
-          row.rrf_ndcg_at_5,
-          row.ctx_rerank_ndcg_at_5,
+          row.dense_ndcg_at_k,
+          row.ctx_rerank_ndcg_at_k,
+          row.ctx_rerank_recall_at_k,
           row.ctx_rerank_mrr,
           row.token_savings_pct,
+          row.contextual_savings_pct,
         ]
           .map(escapeCsvCell)
           .join(","),
@@ -241,7 +260,7 @@ export default function BenchmarksPage() {
               min={1}
               max={20}
               value={kCutoff}
-              onChange={(e) => setKCutoff(Math.max(1, Math.min(20, Number(e.target.value) || 5)))}
+              onChange={(e) => setKCutoff(e.target.value)}
               className="font-mono-data h-9 w-full rounded-md border border-[#64748B] px-2.5 text-[13px] text-[#0F172A]"
             />
           </div>
@@ -253,10 +272,10 @@ export default function BenchmarksPage() {
             <input
               id="bench-pool"
               type="number"
-              min={kCutoff}
+              min={1}
               max={40}
               value={candidatePool}
-              onChange={(e) => setCandidatePool(Math.max(kCutoff, Math.min(40, Number(e.target.value) || 15)))}
+              onChange={(e) => setCandidatePool(e.target.value)}
               className="font-mono-data h-9 w-full rounded-md border border-[#64748B] px-2.5 text-[13px] text-[#0F172A]"
             />
           </div>
@@ -271,7 +290,7 @@ export default function BenchmarksPage() {
               min={1}
               max={200}
               value={rrfK}
-              onChange={(e) => setRrfK(Math.max(1, Math.min(200, Number(e.target.value) || 60)))}
+              onChange={(e) => setRrfK(e.target.value)}
               className="font-mono-data h-9 w-full rounded-md border border-[#64748B] px-2.5 text-[13px] text-[#0F172A]"
             />
           </div>
@@ -287,7 +306,7 @@ export default function BenchmarksPage() {
               max={2}
               step={0.1}
               value={wVec}
-              onChange={(e) => setWVec(Math.max(0, Math.min(2, Number(e.target.value))))}
+              onChange={(e) => setWVec(e.target.value)}
               className="font-mono-data h-9 w-full rounded-md border border-[#64748B] px-2.5 text-[13px] text-[#0F172A]"
             />
           </div>
@@ -303,7 +322,7 @@ export default function BenchmarksPage() {
               max={2}
               step={0.1}
               value={wLex}
-              onChange={(e) => setWLex(Math.max(0, Math.min(2, Number(e.target.value))))}
+              onChange={(e) => setWLex(e.target.value)}
               className="font-mono-data h-9 w-full rounded-md border border-[#64748B] px-2.5 text-[13px] text-[#0F172A]"
             />
           </div>
@@ -364,7 +383,10 @@ export default function BenchmarksPage() {
             <div>
               <span className="text-[#475569]">Avg token reduction: </span>
               <span className="font-mono-data rounded bg-[#ECFDF5] px-1.5 py-0.5 font-semibold text-[#047857]">
-                -{suite.avg_token_savings_pct.toFixed(1)}%
+                -{suite.avg_token_savings_pct.toFixed(1)}% raw
+              </span>
+              <span className="font-mono-data ml-1.5 text-[11.5px] text-[#475569]">
+                (net -{suite.avg_contextual_savings_pct.toFixed(1)}% w/ prefix)
               </span>
             </div>
             <div>
@@ -375,13 +397,13 @@ export default function BenchmarksPage() {
             </div>
           </div>
 
-          <MetricBarChart aggregates={suite.aggregates} />
+          <MetricBarChart aggregates={suite.aggregates} kCutoff={suite.k_cutoff} />
 
           {/* Strategy Summary Table */}
           <div className="print-flat overflow-hidden rounded-lg border border-[#E2E8F0] bg-white">
             <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
               <h2 className="font-display text-[14px] font-semibold text-[#0F172A]">
-                Pipeline Metrics Matrix
+                Pipeline Metrics Matrix (K={suite.k_cutoff})
               </h2>
             </div>
             <div className="overflow-x-auto">
@@ -391,9 +413,9 @@ export default function BenchmarksPage() {
                     <th className="px-4 py-2.5">Strategy</th>
                     <th className="px-3 py-2.5 text-right">Recall@1</th>
                     <th className="px-3 py-2.5 text-right">Recall@3</th>
-                    <th className="px-3 py-2.5 text-right">Recall@5</th>
+                    <th className="px-3 py-2.5 text-right">Recall@{suite.k_cutoff}</th>
                     <th className="px-3 py-2.5 text-right">MRR</th>
-                    <th className="px-3 py-2.5 text-right">NDCG@5</th>
+                    <th className="px-3 py-2.5 text-right">NDCG@{suite.k_cutoff}</th>
                     <th className="px-3 py-2.5 text-right">Median ms</th>
                     <th className="px-3 py-2.5 text-right">p95 ms</th>
                     <th className="px-4 py-2.5 text-right">Avg Tokens</th>
@@ -408,9 +430,9 @@ export default function BenchmarksPage() {
                         <td className="px-4 py-2.5 font-medium text-[#0F172A]">{row.label}</td>
                         <td className="font-mono-data px-3 py-2.5 text-right">{row.recall_at_1.toFixed(3)}</td>
                         <td className="font-mono-data px-3 py-2.5 text-right">{row.recall_at_3.toFixed(3)}</td>
-                        <td className="font-mono-data px-3 py-2.5 text-right">{row.recall_at_5.toFixed(3)}</td>
+                        <td className="font-mono-data px-3 py-2.5 text-right">{row.recall_at_k.toFixed(3)}</td>
                         <td className="font-mono-data px-3 py-2.5 text-right font-semibold text-[#0F172A]">{row.mrr.toFixed(3)}</td>
-                        <td className="font-mono-data px-3 py-2.5 text-right font-semibold text-[#0F172A]">{row.ndcg_at_5.toFixed(3)}</td>
+                        <td className="font-mono-data px-3 py-2.5 text-right font-semibold text-[#0F172A]">{row.ndcg_at_k.toFixed(3)}</td>
                         <td className="font-mono-data px-3 py-2.5 text-right text-[#475569]">{row.median_latency_ms.toFixed(2)}</td>
                         <td className="font-mono-data px-3 py-2.5 text-right text-[#475569]">{row.p95_latency_ms.toFixed(2)}</td>
                         <td className="font-mono-data px-4 py-2.5 text-right text-[#334155]">{row.avg_tokens_sent.toFixed(0)}</td>
@@ -440,8 +462,8 @@ export default function BenchmarksPage() {
                     <th className="px-2.5 py-2.5 text-right">RRF #</th>
                     <th className="px-2.5 py-2.5 text-right">Ctx+RR #</th>
                     <th className="px-3 py-2.5 text-center">Lift</th>
-                    <th className="px-3 py-2.5 text-right">Dense NDCG@5</th>
-                    <th className="px-3 py-2.5 text-right">Ctx+RR NDCG@5</th>
+                    <th className="px-3 py-2.5 text-right">Dense NDCG@{suite.k_cutoff}</th>
+                    <th className="px-3 py-2.5 text-right">Ctx+RR NDCG@{suite.k_cutoff}</th>
                     <th className="px-4 py-2.5 text-right">Saved</th>
                   </tr>
                 </thead>
@@ -467,13 +489,13 @@ export default function BenchmarksPage() {
                         {q.ctx_rerank_first_rank ? `#${q.ctx_rerank_first_rank}` : "miss"}
                       </td>
                       <td className="px-3 py-2.5 text-center">
-                        <RankLiftBadge delta={q.rank_lift_vs_dense} />
+                        <RankLiftBadge delta={q.rank_lift_vs_dense} status={q.rank_status} />
                       </td>
                       <td className="font-mono-data px-3 py-2.5 text-right text-[#475569]">
-                        {q.dense_ndcg_at_5.toFixed(3)}
+                        {q.dense_ndcg_at_k.toFixed(3)}
                       </td>
                       <td className="font-mono-data px-3 py-2.5 text-right font-semibold text-[#047857]">
-                        {q.ctx_rerank_ndcg_at_5.toFixed(3)}
+                        {q.ctx_rerank_ndcg_at_k.toFixed(3)}
                       </td>
                       <td className="font-mono-data px-4 py-2.5 text-right text-[#334155]">
                         -{q.token_savings_pct.toFixed(1)}%
@@ -503,15 +525,16 @@ export default function BenchmarksPage() {
                   <th className="px-3 py-2">Params</th>
                   <th className="px-3 py-2 text-right">Queries</th>
                   <th className="px-3 py-2 text-right">Ctx+RR MRR</th>
-                  <th className="px-3 py-2 text-right">Ctx+RR NDCG@5</th>
+                  <th className="px-3 py-2 text-right">Ctx+RR NDCG@K</th>
                   <th className="px-4 py-2 text-right">Created</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {history.slice(0, 8).map((item) => {
                   const ctxMetrics = item.metrics_summary.contextual_rerank as
-                    | { mrr?: number; ndcg_at_5?: number }
+                    | { mrr?: number; ndcg_at_5?: number; ndcg_at_k?: number }
                     | undefined;
+                  const ndcgVal = ctxMetrics?.ndcg_at_k ?? ctxMetrics?.ndcg_at_5;
                   return (
                     <tr key={item.id}>
                       <td className="font-mono-data px-4 py-2 text-[#0F172A]">{item.id}</td>
@@ -523,7 +546,7 @@ export default function BenchmarksPage() {
                         {ctxMetrics?.mrr !== undefined ? ctxMetrics.mrr.toFixed(3) : "N/A"}
                       </td>
                       <td className="font-mono-data px-3 py-2 text-right font-medium text-[#0F172A]">
-                        {ctxMetrics?.ndcg_at_5 !== undefined ? ctxMetrics.ndcg_at_5.toFixed(3) : "N/A"}
+                        {ndcgVal !== undefined ? ndcgVal.toFixed(3) : "N/A"}
                       </td>
                       <td className="font-mono-data px-4 py-2 text-right text-[#475569]">
                         {new Date(item.created_at).toLocaleString()}

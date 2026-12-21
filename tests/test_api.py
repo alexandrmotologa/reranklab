@@ -163,3 +163,84 @@ def test_corpus_ingest_query_crud_and_isolation(tmp_path) -> None:
     # Cleanup
     assert client.delete(f"/api/queries/{query_id}", headers=ws_a).status_code == 200
     assert client.delete(f"/api/corpus/cloud-sla-runbooks/{doc_id}", headers=ws_a).status_code == 200
+
+
+def test_delete_document_cleans_dangling_eval_queries(tmp_path) -> None:
+    client = _build_client(tmp_path)
+    ws = {"X-Workspace-Id": "ws_cleanup_9999"}
+
+    ingest = client.post(
+        "/api/corpus/ingest",
+        headers=ws,
+        json={
+            "collection_id": "cloud-sla-runbooks",
+            "doc_title": "Temp Cleanup Policy",
+            "content": (
+                "# Temp Cleanup Policy\n"
+                "## Node Drain\n"
+                "When ERR_DRN_501 occurs, wait 180 seconds before detaching the volume.\n"
+            ),
+            "use_llm_context": False,
+        },
+    )
+    assert ingest.status_code == 201
+    doc_id = ingest.json()["doc_id"]
+    custom_cid = ingest.json()["chunks"][0]["id"]
+
+    # Query 1 references ONLY the custom chunk -> should be deleted automatically
+    q_only = client.post(
+        "/api/queries",
+        headers=ws,
+        json={
+            "collection_id": "cloud-sla-runbooks",
+            "query_text": "Only custom chunk query for ERR_DRN_501",
+            "expected_chunk_ids": [custom_cid],
+        },
+    )
+    assert q_only.status_code == 201
+    q_only_id = q_only.json()["id"]
+
+    # Query 2 references custom chunk + seeded chunk -> should be pruned to seeded chunk
+    q_mixed = client.post(
+        "/api/queries",
+        headers=ws,
+        json={
+            "collection_id": "cloud-sla-runbooks",
+            "query_text": "Mixed chunk query for ERR_DRN_501",
+            "expected_chunk_ids": [custom_cid, "sla_01"],
+            "graded_relevance": {custom_cid: 2, "sla_01": 1},
+        },
+    )
+    assert q_mixed.status_code == 201
+    q_mixed_id = q_mixed.json()["id"]
+
+    del_res = client.delete(f"/api/corpus/cloud-sla-runbooks/{doc_id}", headers=ws)
+    assert del_res.status_code == 200
+    body = del_res.json()
+    assert body["deleted_chunks"] == 1
+    assert body["queries_removed"] == 1
+    assert body["queries_updated"] == 1
+
+    remaining = client.get("/api/collections/cloud-sla-runbooks/queries", headers=ws).json()
+    by_id = {q["id"]: q for q in remaining}
+    assert q_only_id not in by_id
+    assert q_mixed_id in by_id
+    assert by_id[q_mixed_id]["expected_chunk_ids"] == ["sla_01"]
+    assert by_id[q_mixed_id]["graded_relevance"] == {"sla_01": 1}
+
+
+def test_benchmark_suite_dynamic_k_and_token_overhead(tmp_path) -> None:
+    client = _build_client(tmp_path)
+    res = client.post(
+        "/api/benchmarks/run",
+        json={"collection_id": "eu-compliance-billing", "k_cutoff": 3, "candidate_pool": 12},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["k_cutoff"] == 3
+    assert data["avg_contextual_savings_pct"] < data["avg_token_savings_pct"]
+    assert data["db_latency_ms"] >= 0.0
+    for row in data["per_query"]:
+        assert row["rank_status"] in {"improved", "dropped", "same", "recovered", "missed"}
+        assert "ctx_rerank_ndcg_at_k" in row
+        assert "contextual_savings_pct" in row

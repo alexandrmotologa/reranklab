@@ -64,16 +64,16 @@ Second, Contextual RRF retrieves the top `N` candidates (`candidate_pool`, defau
 
 | Feature | Default weight | What it measures |
 | --- | --- | --- |
-| `exact_id_match` | `0.28` | Recall of exact codes, SKUs, error IDs, and alphanumeric identifiers |
+| `exact_id_match` | `0.28` | Recall of exact codes, SKUs, error IDs, and alphanumeric identifiers (labeled `term recall` when the query contains no identifiers) |
 | `phrase_proximity` | `0.20` | Query bigram hits and compact token span proximity inside the chunk |
 | `idf_coverage` | `0.18` | IDF-weighted fraction of non-stopword query tokens present |
 | `section_alignment` | `0.14` | Overlap between query terms and `[Document | Section | Entities]` header |
-| `contextual_dense` | `0.12` | Cosine similarity between query and `embedding_ctx` |
-| `constraint_match` | `0.08` | Overlap of numbers, percentages, quarters, durations, and SLA thresholds |
+| `contextual_dense` | `0.12` | Cosine similarity between query and `embedding_ctx`, linearly mapped from `[-0.10, 0.75]` to `[0.0, 1.0]` via `clamp((sim + 0.10) / 0.85, 0, 1)` |
+| `constraint_match` | `0.08` | Overlap of numbers, percentages, quarters, durations (`days`, `hours`, `minutes`, `seconds`, `weeks`, `months`, `years`), and status codes |
 
-Each result exposes the raw component values and final weighted score so rank movements (`delta_rank = rank_dense - rank_rerank`) remain auditable.
+`weighted_total` strictly equals the sum of the six weighted feature terms. Equal rerank scores break ties deterministically using Stage-1 contextual RRF score and then chunk ID. Each result exposes both raw normalized component values and weighted contributions so rank movements (`delta_rank = rank_dense - rank_rerank`) remain auditable.
 
-When `COHERE_API_KEY` or `GEMINI_API_KEY` is configured and the request opts into external reranking (`reranker_mode`), the engine sends the top `N` candidates to the provider, validates the returned ordering strictly with Pydantic, and falls back transparently to deterministic scoring on any timeout or malformed output.
+When `COHERE_API_KEY` or `GEMINI_API_KEY` is configured and the request opts into external reranking (`reranker_mode`), the engine sends the top `N` candidates to the provider, validates the returned ordering strictly with Pydantic, assigns `0.0` with `external_omitted = true` to any candidate omitted by the provider, and falls back to deterministic scoring on timeout or malformed output.
 
 ## 5. Evaluation metrics
 
@@ -91,8 +91,9 @@ IDCG@K = sum_{i=1..min(K, |R_sorted|)} rel_sorted_i / log2(i + 1)
 NDCG@K = 0.0 if IDCG@K == 0 else DCG@K / IDCG@K
 ```
 
-- **Token savings:** Compares total token count of sending all `N` raw Stage-1 candidates to an LLM prompt versus sending only the Top-`K` reranked chunks:
+- **Token savings:** Reports both raw reduction (sending `N` raw Stage-1 candidates vs `K` reranked raw chunks) and net contextual reduction (accounting for `context_prefix_tokens` on the `K` contextualized chunks):
 
 ```text
 token_savings_pct = (tokens_raw_pool - tokens_reranked_topk) / tokens_raw_pool * 100
+contextual_savings_pct = (tokens_raw_pool - (tokens_reranked_topk + tokens_prefix_topk)) / tokens_raw_pool * 100
 ```

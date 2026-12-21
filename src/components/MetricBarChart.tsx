@@ -5,6 +5,7 @@ import { STRATEGY_ORDER } from "@/lib/types";
 
 interface MetricBarChartProps {
   aggregates: Record<StrategyId, AggregateStrategyMetrics>;
+  kCutoff?: number;
 }
 
 const SERIES: { key: StrategyId; label: string; color: string }[] = [
@@ -14,23 +15,26 @@ const SERIES: { key: StrategyId; label: string; color: string }[] = [
   { key: "contextual_rerank", label: "Contextual + Rerank", color: "#059669" },
 ];
 
-const METRICS: {
-  key: keyof Pick<AggregateStrategyMetrics, "recall_at_1" | "recall_at_3" | "recall_at_5" | "mrr" | "ndcg_at_5">;
-  label: string;
-}[] = [
-  { key: "recall_at_1", label: "Recall@1" },
-  { key: "recall_at_3", label: "Recall@3" },
-  { key: "recall_at_5", label: "Recall@5" },
-  { key: "mrr", label: "MRR" },
-  { key: "ndcg_at_5", label: "NDCG@5" },
-];
+export function MetricBarChart({ aggregates, kCutoff = 5 }: MetricBarChartProps) {
+  const metrics: {
+    key: keyof Pick<
+      AggregateStrategyMetrics,
+      "recall_at_1" | "recall_at_3" | "recall_at_k" | "mrr" | "ndcg_at_k"
+    >;
+    label: string;
+  }[] = [
+    { key: "recall_at_1", label: "Recall@1" },
+    { key: "recall_at_3", label: "Recall@3" },
+    { key: "recall_at_k", label: `Recall@${kCutoff}` },
+    { key: "mrr", label: "MRR" },
+    { key: "ndcg_at_k", label: `NDCG@${kCutoff}` },
+  ];
 
-export function MetricBarChart({ aggregates }: MetricBarChartProps) {
   return (
     <div className="print-flat rounded-lg border border-[#E2E8F0] bg-white p-4 sm:p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
-          Aggregate IR Metric Comparison
+          Aggregate IR Metric Comparison (K={kCutoff})
         </h2>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           {SERIES.map((s) => (
@@ -50,7 +54,7 @@ export function MetricBarChart({ aggregates }: MetricBarChartProps) {
       </div>
 
       <div className="space-y-4">
-        {METRICS.map((metric) => (
+        {metrics.map((metric) => (
           <div key={metric.key} className="grid grid-cols-1 gap-2 sm:grid-cols-[88px_1fr] sm:items-center">
             <div className="font-mono-data text-[12px] font-semibold text-[#0F172A]">
               {metric.label}

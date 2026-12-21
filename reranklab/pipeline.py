@@ -6,7 +6,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from reranklab.bm25 import BM25Index
+from reranklab.bm25 import BM25Index, estimate_tokens
 from reranklab.config import Settings
 from reranklab.embeddings import cosine_similarity, embed_text
 from reranklab.metrics import compute_query_metrics, percentile
@@ -18,6 +18,7 @@ from reranklab.models import (
     EvalQueryItem,
     QueryAblationRow,
     RankedChunkHit,
+    RankStatus,
     RerankerMode,
     StrategyId,
     StrategyResult,
@@ -83,6 +84,21 @@ def _rrf_fuse(
     return scored
 
 
+def _classify_rank_status(dense_rank: int | None, ctx_rank: int | None) -> RankStatus:
+    if dense_rank is None and ctx_rank is None:
+        return "missed"
+    if dense_rank is None and ctx_rank is not None:
+        return "recovered"
+    if dense_rank is not None and ctx_rank is None:
+        return "dropped"
+    assert dense_rank is not None and ctx_rank is not None
+    if ctx_rank < dense_rank:
+        return "improved"
+    if ctx_rank > dense_rank:
+        return "dropped"
+    return "same"
+
+
 async def execute_compare(
     rows: list[ScoredChunkRow],
     request: CompareRequest,
@@ -90,9 +106,11 @@ async def execute_compare(
     storage_backend: str,
     lexical_engine: str,
     eval_query: EvalQueryItem | None = None,
+    db_latency_ms: float = 0.0,
 ) -> CompareResponse:
     """Execute Dense, BM25, Hybrid RRF, and Contextual + Rerank side by side."""
     by_id: dict[str, ScoredChunkRow] = {r.id: r for r in rows}
+    prefix_tokens_by_id: dict[str, int] = {r.id: estimate_tokens(r.context_prefix) for r in rows}
     all_ids = list(by_id.keys())
     query_vec = embed_text(request.query_text)
 
@@ -103,11 +121,11 @@ async def execute_compare(
         if row.embedding_ctx is not None:
             row.ctx_dense_score = cosine_similarity(query_vec, row.embedding_ctx)
 
-    # Build BM25 indexes (used directly on SQLite; also provides IDF weights on Supabase)
-    bm25_raw_index = BM25Index.build([(r.id, r.raw_text) for r in rows])
-    bm25_ctx_index = BM25Index.build([(r.id, r.enriched_text) for r in rows])
-
     use_pg_fts = lexical_engine == "pg_tsvector"
+
+    # Skip building unused raw BM25 index when Postgres tsvector handles lexical scoring
+    bm25_raw_index = None if use_pg_fts else BM25Index.build([(r.id, r.raw_text) for r in rows])
+    bm25_ctx_index = BM25Index.build([(r.id, r.enriched_text) for r in rows])
 
     graded: dict[str, int] = dict(eval_query.graded_relevance) if eval_query else {}
     expected_ids: list[str] = list(eval_query.expected_chunk_ids) if eval_query else []
@@ -125,7 +143,7 @@ async def execute_compare(
 
     # ---- Stage B: Lexical BM25 / ts_rank_cd ----
     t0 = time.perf_counter()
-    if use_pg_fts:
+    if use_pg_fts or bm25_raw_index is None:
         raw_lex_scores = {r.id: round(r.raw_fts_score, 6) for r in rows if r.raw_fts_score > 0.0}
     else:
         raw_lex_scores = bm25_raw_index.score_all(request.query_text)
@@ -233,6 +251,9 @@ async def execute_compare(
                     context_prefix=row.context_prefix,
                     entities=row.entities,
                     token_count=row.token_count,
+                    context_prefix_tokens=prefix_tokens_by_id.get(cid, 0)
+                    if stage == "contextual_rerank"
+                    else 0,
                     rank=rank,
                     dense_rank=d_rank,
                     bm25_rank=bm25_rank_map.get(cid),
@@ -302,13 +323,18 @@ async def execute_compare(
     }
 
     raw_pool_tokens = sum(by_id[cid].token_count for cid, _ in pool_pairs)
+    ctx_prefix_topk_tokens = sum(h.context_prefix_tokens for h in ctx_hits)
+    ctx_total_topk_tokens = ctx_toks + ctx_prefix_topk_tokens
     saved_tokens = max(0, raw_pool_tokens - ctx_toks)
     savings_pct = (saved_tokens / raw_pool_tokens * 100.0) if raw_pool_tokens > 0 else 0.0
+    ctx_saved_tokens = raw_pool_tokens - ctx_total_topk_tokens
+    ctx_savings_pct = (ctx_saved_tokens / raw_pool_tokens * 100.0) if raw_pool_tokens > 0 else 0.0
 
     return CompareResponse(
         collection_id=request.collection_id,
         query_text=request.query_text,
         eval_query_id=eval_query.id if eval_query else None,
+        eval_query_notes=eval_query.notes if (eval_query and eval_query.notes) else None,
         failure_mode=eval_query.failure_mode if eval_query else None,
         has_ground_truth=has_gt,
         expected_chunk_ids=expected_ids,
@@ -323,14 +349,18 @@ async def execute_compare(
         reranker_fallback_reason=rerank_res.fallback_reason,
         storage_backend=storage_backend,
         lexical_engine=lexical_engine,
+        db_latency_ms=round(db_latency_ms, 2),
         zero_lexical_match=zero_lexical_match,
         token_efficiency=TokenEfficiencySummary(
             pool_size=pool_limit,
             top_k=min(request.k_cutoff, len(reranked_sorted)),
             raw_pool_tokens=raw_pool_tokens,
             reranked_topk_tokens=ctx_toks,
+            context_prefix_topk_tokens=ctx_prefix_topk_tokens,
+            contextual_topk_tokens=ctx_total_topk_tokens,
             saved_tokens=saved_tokens,
             savings_pct=round(savings_pct, 1),
+            contextual_savings_pct=round(ctx_savings_pct, 1),
         ),
         strategies=strategies,
     )
@@ -342,6 +372,7 @@ async def execute_suite_benchmark(
     settings: Settings,
     storage_backend: str,
     lexical_engine: str,
+    db_latency_ms: float = 0.0,
 ) -> BenchmarkSuiteResponse:
     """Run all evaluation queries in a collection across all 4 strategies and aggregate metrics."""
     per_strategy_recall_1: dict[StrategyId, list[float]] = {s: [] for s in STRATEGY_ORDER}
@@ -357,6 +388,7 @@ async def execute_suite_benchmark(
 
     per_query: list[QueryAblationRow] = []
     savings_list: list[float] = []
+    ctx_savings_list: list[float] = []
     active_mode: RerankerMode = "deterministic"
 
     for eval_q, rows in query_rows_pairs:
@@ -381,6 +413,7 @@ async def execute_suite_benchmark(
         )
         active_mode = res.active_reranker_mode
         savings_list.append(res.token_efficiency.savings_pct)
+        ctx_savings_list.append(res.token_efficiency.contextual_savings_pct)
 
         for sid in STRATEGY_ORDER:
             s_res = res.strategies[sid]
@@ -401,6 +434,7 @@ async def execute_suite_benchmark(
         r_rank = res.strategies["hybrid_rrf"].metrics.first_relevant_rank
         c_rank = res.strategies["contextual_rerank"].metrics.first_relevant_rank
         lift = (d_rank - c_rank) if (d_rank is not None and c_rank is not None) else None
+        status = _classify_rank_status(d_rank, c_rank)
 
         per_query.append(
             QueryAblationRow(
@@ -413,12 +447,17 @@ async def execute_suite_benchmark(
                 rrf_first_rank=r_rank,
                 ctx_rerank_first_rank=c_rank,
                 rank_lift_vs_dense=lift,
+                rank_status=status,
                 dense_ndcg_at_5=res.strategies["dense"].metrics.ndcg_at_5 or 0.0,
                 bm25_ndcg_at_5=res.strategies["bm25"].metrics.ndcg_at_5 or 0.0,
                 rrf_ndcg_at_5=res.strategies["hybrid_rrf"].metrics.ndcg_at_5 or 0.0,
                 ctx_rerank_ndcg_at_5=res.strategies["contextual_rerank"].metrics.ndcg_at_5 or 0.0,
+                dense_ndcg_at_k=res.strategies["dense"].metrics.ndcg_at_k or 0.0,
+                ctx_rerank_ndcg_at_k=res.strategies["contextual_rerank"].metrics.ndcg_at_k or 0.0,
+                ctx_rerank_recall_at_k=res.strategies["contextual_rerank"].metrics.recall_at_k or 0.0,
                 ctx_rerank_mrr=res.strategies["contextual_rerank"].metrics.mrr or 0.0,
                 token_savings_pct=res.token_efficiency.savings_pct,
+                contextual_savings_pct=res.token_efficiency.contextual_savings_pct,
             )
         )
 
@@ -444,6 +483,9 @@ async def execute_suite_benchmark(
         )
 
     avg_savings = round(sum(savings_list) / len(savings_list), 1) if savings_list else 0.0
+    avg_ctx_savings = (
+        round(sum(ctx_savings_list) / len(ctx_savings_list), 1) if ctx_savings_list else 0.0
+    )
 
     return BenchmarkSuiteResponse(
         run_id=f"run_{uuid.uuid4().hex[:12]}",
@@ -457,7 +499,9 @@ async def execute_suite_benchmark(
         active_reranker_mode=active_mode,
         storage_backend=storage_backend,
         lexical_engine=lexical_engine,
+        db_latency_ms=round(db_latency_ms, 2),
         avg_token_savings_pct=avg_savings,
+        avg_contextual_savings_pct=avg_ctx_savings,
         aggregates=aggregates,
         per_query=per_query,
     )

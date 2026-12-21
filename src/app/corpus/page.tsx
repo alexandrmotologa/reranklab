@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
+  ArrowSquareOut,
   CheckCircle,
+  MagnifyingGlass,
   Plus,
   Trash,
   UploadSimple,
@@ -29,6 +32,7 @@ export default function CorpusPage() {
   const [chunks, setChunks] = useState<ChunkItem[]>([]);
   const [queries, setQueries] = useState<EvalQueryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [chunkFilter, setChunkFilter] = useState<string>("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -136,7 +140,11 @@ export default function CorpusPage() {
     setNotice(null);
     try {
       const res = await deleteDocument(selectedCollection, docId);
-      setNotice(`Removed "${title}" (${res.deleted_chunks} chunks).`);
+      const cleanupParts: string[] = [];
+      if (res.queries_updated > 0) cleanupParts.push(`${res.queries_updated} query updated`);
+      if (res.queries_removed > 0) cleanupParts.push(`${res.queries_removed} query removed`);
+      const extra = cleanupParts.length > 0 ? ` (${cleanupParts.join(", ")})` : "";
+      setNotice(`Removed "${title}" (${res.deleted_chunks} chunks)${extra}.`);
       await loadCollectionData(selectedCollection);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove document.");
@@ -210,6 +218,18 @@ export default function CorpusPage() {
       }, new Map<string, { doc_id: string; doc_title: string; count: number }>())
       .values(),
   );
+
+  const normalizedFilter = chunkFilter.trim().toLowerCase();
+  const visibleChunks = normalizedFilter
+    ? chunks.filter(
+        (c) =>
+          c.id.toLowerCase().includes(normalizedFilter) ||
+          c.doc_title.toLowerCase().includes(normalizedFilter) ||
+          c.section_path.toLowerCase().includes(normalizedFilter) ||
+          c.raw_text.toLowerCase().includes(normalizedFilter) ||
+          c.entities.some((ent) => ent.toLowerCase().includes(normalizedFilter)),
+      )
+    : chunks;
 
   return (
     <div className="space-y-5">
@@ -424,20 +444,30 @@ export default function CorpusPage() {
                       key={q.id}
                       className="flex items-center justify-between gap-2 rounded bg-[#F8FAFC] px-2.5 py-1.5 text-[12px]"
                     >
-                      <span className="truncate text-[#0F172A]">
+                      <span className="min-w-0 truncate text-[#0F172A]">
                         {q.query_text}{" "}
                         <span className="text-[#475569]">
                           ({formatFailureModeLabel(q.failure_mode)})
                         </span>
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteQuery(q.id)}
-                        className="nowrap-ctrl cursor-pointer rounded p-1 text-[#B91C1C] hover:bg-[#FEF2F2]"
-                        aria-label={`Delete query ${q.query_text}`}
-                      >
-                        <Trash size={14} aria-hidden="true" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Link
+                          href={`/?collection=${encodeURIComponent(selectedCollection)}&q=${encodeURIComponent(q.query_text)}`}
+                          className="nowrap-ctrl inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-[#1D4ED8] hover:bg-[#EFF6FF]"
+                          title="Open this query in the Comparator"
+                        >
+                          <ArrowSquareOut size={13} aria-hidden="true" />
+                          Test
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteQuery(q.id)}
+                          className="nowrap-ctrl cursor-pointer rounded p-1 text-[#B91C1C] hover:bg-[#FEF2F2]"
+                          aria-label={`Delete query ${q.query_text}`}
+                        >
+                          <Trash size={14} aria-hidden="true" />
+                        </button>
+                      </div>
                     </li>
                   ))}
               </ul>
@@ -471,20 +501,45 @@ export default function CorpusPage() {
 
       {/* Raw vs Contextual Enriched Side-by-Side Diff List */}
       <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
-          <h2 className="font-display text-[14px] font-semibold text-[#0F172A]">
-            Raw vs Contextualized Chunks ({chunks.length})
-          </h2>
-          <span className="text-[12px] text-[#475569]">
-            Assign relevance grade (Exact = 2, Partial = 1) to link chunks to a new eval query.
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
+          <div>
+            <h2 className="font-display text-[14px] font-semibold text-[#0F172A]">
+              Raw vs Contextualized Chunks ({visibleChunks.length}
+              {visibleChunks.length !== chunks.length ? ` of ${chunks.length}` : ""})
+            </h2>
+            <p className="text-[11.5px] text-[#475569]">
+              Assign relevance grade (Exact = 2, Partial = 1) to link chunks to a new eval query.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <label htmlFor="chunk-filter" className="sr-only">
+              Filter chunks
+            </label>
+            <MagnifyingGlass
+              size={14}
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[#64748B]"
+              aria-hidden="true"
+            />
+            <input
+              id="chunk-filter"
+              type="search"
+              value={chunkFilter}
+              onChange={(e) => setChunkFilter(e.target.value)}
+              placeholder="Filter by ID, doc, entity..."
+              className="h-8 w-full rounded-md border border-[#64748B] bg-white pr-2.5 pl-8 text-[12px] text-[#0F172A] placeholder:text-[#64748B]"
+            />
+          </div>
         </div>
 
         {loading ? (
           <div className="p-6 text-center text-[13px] text-[#475569]">Loading chunks...</div>
+        ) : visibleChunks.length === 0 ? (
+          <div className="p-6 text-center text-[13px] text-[#475569]">
+            No chunks match &ldquo;{chunkFilter}&rdquo;.
+          </div>
         ) : (
           <div className="divide-y divide-[#E2E8F0]">
-            {chunks.map((chunk) => {
+            {visibleChunks.map((chunk) => {
               const currentGrade = selectedChunkIds[chunk.id] ?? 0;
               return (
                 <div key={chunk.id} className="p-4">
@@ -502,8 +557,11 @@ export default function CorpusPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono-data mr-2 text-[11px] text-[#475569]">
-                        {chunk.token_count} tok
+                      <span
+                        className="font-mono-data mr-2 text-[11px] text-[#475569]"
+                        title="Raw chunk tokens + contextual prefix tokens"
+                      >
+                        {chunk.token_count} + {chunk.context_prefix_tokens} ctx tok
                       </span>
                       <button
                         type="button"

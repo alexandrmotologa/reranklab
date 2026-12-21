@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from reranklab.bm25 import estimate_tokens
 from reranklab.config import MAX_WORKSPACE_CHUNKS, Settings
 from reranklab.embeddings import embed_text, format_pgvector
 from reranklab.models import ChunkItem, CollectionSummary, EvalQueryItem, SavedRunItem
@@ -63,6 +64,15 @@ class StorageBackend(Protocol):
         workspace_id: str,
         query_id: str,
     ) -> int: ...
+
+    async def update_eval_query_ground_truth(
+        self,
+        workspace_id: str,
+        collection_id: str,
+        query_id: str,
+        expected_chunk_ids: list[str],
+        graded_relevance: dict[str, int],
+    ) -> None: ...
 
     async def save_run(
         self,
@@ -451,6 +461,32 @@ class SQLiteStorage:
             self._conn.commit()
             return cur.rowcount
 
+    async def update_eval_query_ground_truth(
+        self,
+        workspace_id: str,
+        collection_id: str,
+        query_id: str,
+        expected_chunk_ids: list[str],
+        graded_relevance: dict[str, int],
+    ) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                UPDATE reranklab_eval_queries
+                SET expected_chunk_ids_json = ?, graded_relevance_json = ?
+                WHERE id = ? AND collection_id = ? AND workspace_id = ? AND is_seeded = 0
+                """,
+                (
+                    json.dumps(expected_chunk_ids),
+                    json.dumps(graded_relevance),
+                    query_id,
+                    collection_id,
+                    workspace_id,
+                ),
+            )
+            self._conn.commit()
+
     async def save_run(
         self,
         workspace_id: str,
@@ -746,6 +782,29 @@ class SupabaseStorage:
         )
         return int(deleted)
 
+    async def update_eval_query_ground_truth(
+        self,
+        workspace_id: str,
+        collection_id: str,
+        query_id: str,
+        expected_chunk_ids: list[str],
+        graded_relevance: dict[str, int],
+    ) -> None:
+        queries = await self.list_eval_queries(workspace_id, collection_id)
+        existing = next((q for q in queries if q.id == query_id), None)
+        if existing is None or existing.is_seeded:
+            return
+        await self.delete_eval_query(workspace_id, query_id)
+        await self.create_eval_query(
+            workspace_id,
+            existing.model_copy(
+                update={
+                    "expected_chunk_ids": expected_chunk_ids,
+                    "graded_relevance": graded_relevance,
+                }
+            ),
+        )
+
     async def save_run(
         self,
         workspace_id: str,
@@ -839,6 +898,7 @@ def chunk_row_to_item(row: ScoredChunkRow) -> ChunkItem:
         enriched_text=row.enriched_text,
         entities=row.entities,
         token_count=row.token_count,
+        context_prefix_tokens=estimate_tokens(row.context_prefix),
         is_seeded=row.is_seeded,
     )
 

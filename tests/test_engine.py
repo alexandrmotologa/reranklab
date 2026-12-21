@@ -7,7 +7,7 @@ import math
 
 from reranklab.bm25 import BM25Index, extract_query_terms
 from reranklab.chunker import split_document
-from reranklab.config import Settings
+from reranklab.config import RERANK_WEIGHTS, Settings
 from reranklab.contextualizer import build_contextual_prefix, build_deterministic_prefix
 from reranklab.embeddings import cosine_similarity, embed_text
 from reranklab.metrics import (
@@ -19,8 +19,18 @@ from reranklab.metrics import (
     reciprocal_rank,
 )
 from reranklab.models import CompareRequest, EvalQueryItem, SuiteRunRequest
-from reranklab.pipeline import ScoredChunkRow, execute_compare, execute_suite_benchmark
-from reranklab.reranker import RerankCandidate, rerank_candidates
+from reranklab.pipeline import (
+    ScoredChunkRow,
+    _classify_rank_status,
+    execute_compare,
+    execute_suite_benchmark,
+)
+from reranklab.reranker import (
+    RerankCandidate,
+    _extract_constraints,
+    rerank_candidates,
+    score_deterministic,
+)
 from reranklab.seed import SEED_COLLECTIONS, SEED_EVAL_QUERIES, build_seeded_chunks
 
 
@@ -247,3 +257,53 @@ def test_compare_handles_zero_lexical_match_cleanly() -> None:
     assert res.strategies["bm25"].hits == []
     assert len(res.strategies["dense"].hits) == 5
     assert len(res.strategies["contextual_rerank"].hits) == 5
+    # Context prefix overhead is accounted honestly
+    assert res.token_efficiency.context_prefix_topk_tokens > 0
+    assert res.token_efficiency.contextual_topk_tokens == (
+        res.token_efficiency.reranked_topk_tokens + res.token_efficiency.context_prefix_topk_tokens
+    )
+    assert res.token_efficiency.contextual_savings_pct < res.token_efficiency.savings_pct
+
+
+def test_reranker_breakdown_sum_and_identifier_flag() -> None:
+    cand = RerankCandidate(
+        chunk_id="c1",
+        doc_title="Refund Policy",
+        section_path="Direct Debit > Unauthorized Refunds",
+        context_prefix="[Document: Refund Policy | Section: Direct Debit > Unauthorized Refunds]",
+        raw_text="Debtors may claim a refund for up to 13 months or 8 weeks on authorized debits within 15 business days.",
+        enriched_text="[Document: Refund Policy | Section: Direct Debit > Unauthorized Refunds]\nDebtors may claim a refund for up to 13 months or 8 weeks on authorized debits within 15 business days.",
+        entities=[],
+        contextual_dense=0.45,
+        contextual_rrf=0.03,
+    )
+    idx = BM25Index.build([(cand.chunk_id, cand.enriched_text)])
+    # Query with no uppercase codes/acronyms marks has_query_identifiers=False
+    res = score_deterministic("unauthorized refund within 13 months", [cand], idx)
+    bd = res.breakdowns["c1"]
+    assert bd.has_query_identifiers is False
+    expected_sum = (
+        RERANK_WEIGHTS["exact_id_match"] * bd.exact_id_match
+        + RERANK_WEIGHTS["phrase_proximity"] * bd.phrase_proximity
+        + RERANK_WEIGHTS["idf_coverage"] * bd.idf_coverage
+        + RERANK_WEIGHTS["section_alignment"] * bd.section_alignment
+        + RERANK_WEIGHTS["contextual_dense"] * bd.contextual_dense
+        + RERANK_WEIGHTS["constraint_match"] * bd.constraint_match
+    )
+    assert math.isclose(bd.weighted_total, round(min(1.0, expected_sum), 6), abs_tol=1e-3)
+
+    # Extended duration regex captures months, weeks, business days, and seconds
+    constraints = _extract_constraints("13 months, 8 weeks, 15 business days, 180 seconds")
+    assert "13" in constraints
+    assert "8" in constraints
+    assert "15" in constraints
+    assert "180" in constraints
+
+
+def test_rank_status_classification() -> None:
+    assert _classify_rank_status(None, 1) == "recovered"
+    assert _classify_rank_status(2, None) == "dropped"
+    assert _classify_rank_status(None, None) == "missed"
+    assert _classify_rank_status(5, 1) == "improved"
+    assert _classify_rank_status(1, 3) == "dropped"
+    assert _classify_rank_status(2, 2) == "same"

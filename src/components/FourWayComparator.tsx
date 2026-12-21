@@ -14,6 +14,7 @@ import {
   fetchQueries,
   formatFailureModeLabel,
   formatMetric,
+  formatQueryShortLabel,
   runCompare,
 } from "@/lib/api";
 import type {
@@ -36,13 +37,21 @@ const STRATEGY_DESCRIPTIONS: Record<StrategyId, string> = {
   contextual_rerank: "Enriched prefix + RRF pool + pairwise rerank",
 };
 
-const FEATURE_LABELS: { key: keyof Omit<RerankBreakdown, "weighted_total" | "external_score" | "matched_terms">; label: string; weight: string }[] = [
-  { key: "exact_id_match", label: "Exact ID", weight: "28%" },
-  { key: "phrase_proximity", label: "Proximity", weight: "20%" },
-  { key: "idf_coverage", label: "IDF cov.", weight: "18%" },
-  { key: "section_alignment", label: "Section", weight: "14%" },
-  { key: "contextual_dense", label: "Ctx dense", weight: "12%" },
-  { key: "constraint_match", label: "Constraint", weight: "8%" },
+const FEATURE_LABELS: {
+  key: keyof Omit<
+    RerankBreakdown,
+    "weighted_total" | "external_score" | "external_omitted" | "has_query_identifiers" | "matched_terms"
+  >;
+  label: string;
+  weight: string;
+  weightValue: number;
+}[] = [
+  { key: "exact_id_match", label: "Exact ID", weight: "28%", weightValue: 0.28 },
+  { key: "phrase_proximity", label: "Proximity", weight: "20%", weightValue: 0.20 },
+  { key: "idf_coverage", label: "IDF cov.", weight: "18%", weightValue: 0.18 },
+  { key: "section_alignment", label: "Section", weight: "14%", weightValue: 0.14 },
+  { key: "contextual_dense", label: "Ctx dense", weight: "12%", weightValue: 0.12 },
+  { key: "constraint_match", label: "Constraint", weight: "8%", weightValue: 0.08 },
 ];
 
 export function FourWayComparator() {
@@ -66,6 +75,7 @@ export function FourWayComparator() {
   const [bootLoading, setBootLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedHit, setExpandedHit] = useState<string | null>(null);
+  const [pendingQueryOverride, setPendingQueryOverride] = useState<string | null>(null);
 
   const executeCompareQuery = useCallback(
     async (opts: {
@@ -118,9 +128,18 @@ export function FourWayComparator() {
         if (health) {
           setAvailableRerankers(health.available_rerankers);
         }
+        const params =
+          typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+        const paramCol = params?.get("collection");
+        const paramQuery = params?.get("q");
+        if (paramQuery) {
+          setPendingQueryOverride(paramQuery);
+        }
         // Default to eu-compliance-billing so visitors immediately see a dramatic rank lift (+8)
         const preferred =
-          cols.find((c) => c.id === "eu-compliance-billing") ?? cols[0];
+          (paramCol ? cols.find((c) => c.id === paramCol) : undefined) ??
+          cols.find((c) => c.id === "eu-compliance-billing") ??
+          cols[0];
         if (preferred) {
           setSelectedCollection(preferred.id);
         } else {
@@ -146,6 +165,25 @@ export function FourWayComparator() {
       .then(async (qList) => {
         if (!active) return;
         setQueries(qList);
+        if (pendingQueryOverride) {
+          const override = pendingQueryOverride;
+          setPendingQueryOverride(null);
+          const matched = qList.find((q) => q.query_text.trim() === override.trim());
+          setSelectedQueryId(matched ? matched.id : "");
+          setQueryText(override);
+          await executeCompareQuery({
+            collectionId: selectedCollection,
+            text: override,
+            evalId: matched ? matched.id : null,
+            k: kCutoff,
+            pool: candidatePool,
+            kRrf: rrfK,
+            wv: wVec,
+            wl: wLex,
+            mode: rerankerMode,
+          });
+          return;
+        }
         const first = qList[0];
         if (first) {
           setSelectedQueryId(first.id);
@@ -218,6 +256,18 @@ export function FourWayComparator() {
       mode: rerankerMode,
     });
   };
+
+  const isDirty = Boolean(
+    result &&
+      (result.collection_id !== selectedCollection ||
+        result.query_text !== queryText.trim() ||
+        result.k_cutoff !== kCutoff ||
+        result.candidate_pool !== Math.max(candidatePool, kCutoff) ||
+        result.rrf_k !== rrfK ||
+        Math.abs(result.w_vec - wVec) > 0.001 ||
+        Math.abs(result.w_lex - wLex) > 0.001 ||
+        result.requested_reranker_mode !== rerankerMode),
+  );
 
   const denseRes = result?.strategies.dense;
   const ctxRes = result?.strategies.contextual_rerank;
@@ -317,12 +367,22 @@ export function FourWayComparator() {
             <button
               type="submit"
               disabled={loading || !queryText.trim()}
-              className="nowrap-ctrl inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-55 lg:w-auto"
+              className={`nowrap-ctrl inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-4 text-[13px] font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-55 lg:w-auto ${
+                isDirty
+                  ? "bg-[#1E40AF] ring-2 ring-[#1D4ED8]/35 ring-offset-1 hover:bg-[#1E3A8A]"
+                  : "bg-[#1D4ED8] hover:bg-[#1E40AF]"
+              }`}
             >
-              {loading ? "Running..." : "Compare"}
+              {loading ? "Running..." : isDirty ? "Apply & Compare" : "Compare"}
             </button>
           </div>
         </div>
+
+        {isDirty && (
+          <p className="mt-2 text-[12px] font-medium text-[#1D4ED8]">
+            Parameters changed. Press Compare to refresh results.
+          </p>
+        )}
 
         {/* Seeded Query Selector Pills */}
         {queries.length > 0 && (
@@ -330,7 +390,7 @@ export function FourWayComparator() {
             <span className="nowrap-ctrl mr-1 text-[11px] font-medium text-[#475569]">
               Eval queries:
             </span>
-            {queries.map((q) => {
+            {queries.map((q, idx) => {
               const active = q.id === selectedQueryId && q.query_text === queryText;
               return (
                 <button
@@ -342,9 +402,9 @@ export function FourWayComparator() {
                       ? "border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]"
                       : "border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1] hover:bg-[#F1F5F9]"
                   }`}
-                  title={q.query_text}
+                  title={`${formatFailureModeLabel(q.failure_mode)}: ${q.query_text}`}
                 >
-                  {formatFailureModeLabel(q.failure_mode)}
+                  {formatQueryShortLabel(q, idx)}
                 </button>
               );
             })}
@@ -365,7 +425,7 @@ export function FourWayComparator() {
                 id="slider-k"
                 type="range"
                 min={1}
-                max={12}
+                max={20}
                 value={kCutoff}
                 onChange={(e) => {
                   const next = Number(e.target.value);
@@ -387,7 +447,7 @@ export function FourWayComparator() {
                 id="slider-pool"
                 type="range"
                 min={kCutoff}
-                max={30}
+                max={40}
                 value={candidatePool}
                 onChange={(e) => setCandidatePool(Number(e.target.value))}
                 className="sci-range w-full"
@@ -507,9 +567,17 @@ export function FourWayComparator() {
               <span className="font-mono-data font-semibold text-[#0F172A]">
                 {result.token_efficiency.raw_pool_tokens} &rarr; {result.token_efficiency.reranked_topk_tokens}
               </span>
-              <span className="nowrap-ctrl font-mono-data ml-1.5 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[11px] font-semibold text-[#047857]">
-                -{result.token_efficiency.savings_pct.toFixed(1)}%
+              <span
+                className="nowrap-ctrl font-mono-data ml-1.5 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[11px] font-semibold text-[#047857]"
+                title={`Raw top-${result.token_efficiency.top_k} tokens vs pool of ${result.token_efficiency.pool_size}. Including context prefixes: ${result.token_efficiency.contextual_topk_tokens} tok (net -${result.token_efficiency.contextual_savings_pct.toFixed(1)}%).`}
+              >
+                -{result.token_efficiency.savings_pct.toFixed(1)}% raw
               </span>
+              {result.token_efficiency.context_prefix_topk_tokens > 0 && (
+                <span className="font-mono-data ml-1.5 text-[11px] text-[#475569]">
+                  (+{result.token_efficiency.context_prefix_topk_tokens} ctx, net -{result.token_efficiency.contextual_savings_pct.toFixed(1)}%)
+                </span>
+              )}
             </div>
 
             {result.has_ground_truth && (
@@ -548,7 +616,12 @@ export function FourWayComparator() {
               </>
             )}
 
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {result.db_latency_ms >= 0.5 && (
+                <span className="nowrap-ctrl font-mono-data rounded bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-medium text-[#334155]">
+                  DB: {result.db_latency_ms.toFixed(1)} ms
+                </span>
+              )}
               <span className="nowrap-ctrl font-mono-data rounded bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-medium text-[#334155]">
                 Reranker: {result.active_reranker_mode}
               </span>
@@ -559,6 +632,15 @@ export function FourWayComparator() {
               )}
             </div>
           </div>
+
+          {result.eval_query_notes && (
+            <p className="mt-2 border-t border-[#E2E8F0] pt-2 text-[12px] text-[#334155]">
+              <span className="font-semibold text-[#0F172A]">
+                {formatFailureModeLabel(result.failure_mode)}:
+              </span>{" "}
+              {result.eval_query_notes}
+            </p>
+          )}
 
           {result.reranker_fallback_reason && (
             <p className="mt-2 border-t border-[#E2E8F0] pt-2 text-[12px] text-[#475569]">
@@ -784,10 +866,18 @@ function HitRow({ strategyId, hit, hasGroundTruth, isExpanded, onToggle }: HitRo
         <div className="mt-2 space-y-1.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
           {FEATURE_LABELS.map((f) => {
             const val = hit.rerank_breakdown?.[f.key] ?? 0;
+            const contrib = val * f.weightValue;
+            const displayLabel =
+              f.key === "exact_id_match" && !hit.rerank_breakdown?.has_query_identifiers
+                ? "Term recall"
+                : f.label;
             return (
-              <div key={f.key} className="grid grid-cols-[96px_1fr_32px] items-center gap-2 text-[10.5px]">
+              <div
+                key={f.key}
+                className="grid grid-cols-[100px_1fr_68px] items-center gap-2 text-[10.5px]"
+              >
                 <span className="whitespace-nowrap text-[#334155]">
-                  {f.label} <span className="text-[#64748B]">{f.weight}</span>
+                  {displayLabel} <span className="text-[#64748B]">{f.weight}</span>
                 </span>
                 <div className="h-1.5 overflow-hidden rounded-full bg-[#E2E8F0]">
                   <div
@@ -795,12 +885,18 @@ function HitRow({ strategyId, hit, hasGroundTruth, isExpanded, onToggle }: HitRo
                     style={{ width: `${Math.max(0, Math.min(100, val * 100))}%` }}
                   />
                 </div>
-                <span className="font-mono-data text-right font-medium text-[#0F172A]">
-                  {val.toFixed(2)}
+                <span className="font-mono-data whitespace-nowrap text-right font-medium text-[#0F172A]">
+                  {val.toFixed(2)}{" "}
+                  <span className="text-[#475569]">+{contrib.toFixed(2)}</span>
                 </span>
               </div>
             );
           })}
+          {hit.rerank_breakdown.external_omitted && (
+            <div className="border-t border-[#E2E8F0] pt-1.5 text-[10.5px] text-[#92400E]">
+              Omitted by external reranker (assigned 0.0000).
+            </div>
+          )}
           {hit.rerank_breakdown.matched_terms.length > 0 && (
             <div className="border-t border-[#E2E8F0] pt-1.5 text-[10.5px] text-[#475569]">
               Matched:{" "}

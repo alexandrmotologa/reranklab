@@ -9,11 +9,15 @@ from dataclasses import dataclass
 import httpx
 
 from reranklab.bm25 import BM25Index, extract_query_terms, tokenize_lexical
-from reranklab.config import RERANK_WEIGHTS, Settings
+from reranklab.config import DENSE_NORM_OFFSET, DENSE_NORM_SCALE, RERANK_WEIGHTS, Settings
 from reranklab.models import ExternalRerankOutput, RerankBreakdown, RerankerMode
 
 _CODE_RE = re.compile(r"\b(?:[A-Za-z]{2,}[_-][A-Za-z0-9][A-Za-z0-9_-]*|X-[A-Za-z][A-Za-z0-9-]+|Art\.\s*\d+|v\d+\.\d+(?:\.\d+)?)\b")
-_CONSTRAINT_RE = re.compile(r"\b(?:\d+(?:\.\d+)?%|\d+(?:ms|s|m|h|d)|Q[1-4]|\d{3,4}|30\s*days|72\s*hours|24\s*hours|14\s*days)\b", re.IGNORECASE)
+_CONSTRAINT_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?%|\d+(?:ms|s|m|h|d)|Q[1-4]|\d{3,4}|"
+    r"\d+(?:\.\d+)?\s*(?:business\s+days?|calendar\s+days?|days?|hours?|minutes?|seconds?|weeks?|months?|years?))\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,7 @@ def score_deterministic(
     # Also treat uppercase single tokens like SLA, DPA, GDPR, API, TTL as high-value acronyms
     q_acronyms = {m.lower() for m in re.findall(r"\b[A-Z]{2,6}\b", query)}
     q_identifiers = q_codes | q_acronyms
+    has_query_identifiers = bool(q_identifiers)
 
     total_idf = sum(max(bm25_ctx.term_idf(t), 0.25) for t in q_terms) if q_terms else 0.0
 
@@ -158,7 +163,7 @@ def score_deterministic(
             section_alignment = 0.0
 
         # 5. Contextual dense cosine similarity normalized to [0, 1]
-        contextual_dense = max(0.0, min(1.0, (cand.contextual_dense + 0.1) / 0.85))
+        contextual_dense = max(0.0, min(1.0, (cand.contextual_dense + DENSE_NORM_OFFSET) / DENSE_NORM_SCALE))
 
         # 6. Numeric/constraint match (%, durations, quarters, status codes)
         if q_constraints:
@@ -176,12 +181,14 @@ def score_deterministic(
             + RERANK_WEIGHTS["contextual_dense"] * contextual_dense
             + RERANK_WEIGHTS["constraint_match"] * constraint_match
         )
-        # Tiny deterministic tie-breaker from Stage-1 contextual RRF
-        total = round(min(1.0, weighted + min(cand.contextual_rrf * 0.5, 0.02)), 6)
+        # Keep weighted_total strictly equal to the sum of the 6 visible features;
+        # callers tie-break equal scores using Stage-1 contextual RRF.
+        total = round(min(1.0, weighted), 6)
 
         scores[cand.chunk_id] = total
         breakdowns[cand.chunk_id] = RerankBreakdown(
             exact_id_match=round(exact_id_match, 4),
+            has_query_identifiers=has_query_identifiers,
             phrase_proximity=round(phrase_proximity, 4),
             idf_coverage=round(idf_coverage, 4),
             section_alignment=round(section_alignment, 4),
@@ -328,10 +335,15 @@ async def rerank_candidates(
     for cand in candidates:
         base_bd = det.breakdowns[cand.chunk_id]
         ext = ext_scores.get(cand.chunk_id)
-        final_score = ext if ext is not None else round(base_bd.weighted_total * 0.25, 6)
+        omitted = ext is None
+        final_score = round(ext, 6) if ext is not None else 0.0
         merged_scores[cand.chunk_id] = final_score
         merged_breakdowns[cand.chunk_id] = base_bd.model_copy(
-            update={"external_score": ext, "weighted_total": final_score}
+            update={
+                "external_score": ext,
+                "external_omitted": omitted,
+                "weighted_total": final_score,
+            }
         )
 
     return RerankResult(

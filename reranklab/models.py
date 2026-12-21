@@ -28,6 +28,7 @@ from reranklab.config import (
 
 StrategyId = Literal["dense", "bm25", "hybrid_rrf", "contextual_rerank"]
 RerankerMode = Literal["deterministic", "cohere", "gemini"]
+RankStatus = Literal["improved", "dropped", "same", "recovered", "missed"]
 
 
 class HealthResponse(BaseModel):
@@ -61,6 +62,7 @@ class ChunkItem(BaseModel):
     enriched_text: str
     entities: list[str]
     token_count: int
+    context_prefix_tokens: int = 0
     is_seeded: bool = False
 
 
@@ -77,6 +79,7 @@ class EvalQueryItem(BaseModel):
 
 class RerankBreakdown(BaseModel):
     exact_id_match: float = 0.0
+    has_query_identifiers: bool = False
     phrase_proximity: float = 0.0
     idf_coverage: float = 0.0
     section_alignment: float = 0.0
@@ -84,6 +87,7 @@ class RerankBreakdown(BaseModel):
     constraint_match: float = 0.0
     weighted_total: float = 0.0
     external_score: float | None = None
+    external_omitted: bool = False
     matched_terms: list[str] = Field(default_factory=list)
 
 
@@ -96,6 +100,7 @@ class RankedChunkHit(BaseModel):
     context_prefix: str
     entities: list[str]
     token_count: int
+    context_prefix_tokens: int = 0
     rank: int
     dense_rank: int | None = None
     bm25_rank: int | None = None
@@ -166,14 +171,18 @@ class TokenEfficiencySummary(BaseModel):
     top_k: int
     raw_pool_tokens: int
     reranked_topk_tokens: int
+    context_prefix_topk_tokens: int = 0
+    contextual_topk_tokens: int = 0
     saved_tokens: int
     savings_pct: float
+    contextual_savings_pct: float = 0.0
 
 
 class CompareResponse(BaseModel):
     collection_id: str
     query_text: str
     eval_query_id: str | None
+    eval_query_notes: str | None = None
     failure_mode: str | None
     has_ground_truth: bool
     expected_chunk_ids: list[str]
@@ -188,6 +197,7 @@ class CompareResponse(BaseModel):
     reranker_fallback_reason: str | None = None
     storage_backend: str
     lexical_engine: str
+    db_latency_ms: float = 0.0
     zero_lexical_match: bool
     token_efficiency: TokenEfficiencySummary
     strategies: dict[StrategyId, StrategyResult]
@@ -241,12 +251,17 @@ class QueryAblationRow(BaseModel):
     rrf_first_rank: int | None
     ctx_rerank_first_rank: int | None
     rank_lift_vs_dense: int | None
+    rank_status: RankStatus = "same"
     dense_ndcg_at_5: float
     bm25_ndcg_at_5: float
     rrf_ndcg_at_5: float
     ctx_rerank_ndcg_at_5: float
+    dense_ndcg_at_k: float = 0.0
+    ctx_rerank_ndcg_at_k: float = 0.0
+    ctx_rerank_recall_at_k: float = 0.0
     ctx_rerank_mrr: float
     token_savings_pct: float
+    contextual_savings_pct: float = 0.0
 
 
 class BenchmarkSuiteResponse(BaseModel):
@@ -261,7 +276,9 @@ class BenchmarkSuiteResponse(BaseModel):
     active_reranker_mode: RerankerMode
     storage_backend: str
     lexical_engine: str
+    db_latency_ms: float = 0.0
     avg_token_savings_pct: float
+    avg_contextual_savings_pct: float = 0.0
     aggregates: dict[StrategyId, AggregateStrategyMetrics]
     per_query: list[QueryAblationRow]
 

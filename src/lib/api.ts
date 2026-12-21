@@ -122,8 +122,11 @@ export function ingestDocument(payload: {
   });
 }
 
-export function deleteDocument(collectionId: string, docId: string): Promise<{ deleted_chunks: number }> {
-  return apiRequest<{ deleted_chunks: number }>(
+export function deleteDocument(
+  collectionId: string,
+  docId: string,
+): Promise<{ deleted_chunks: number; queries_updated: number; queries_removed: number }> {
+  return apiRequest<{ deleted_chunks: number; queries_updated: number; queries_removed: number }>(
     `/api/corpus/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`,
     { method: "DELETE" },
   );
@@ -174,4 +177,40 @@ export function formatMetric(value: number | null | undefined, digits = 3): stri
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "N/A";
   return `${(value * 100).toFixed(1)}%`;
+}
+
+/**
+ * Produce a short, unique chip label for evaluation queries so multiple queries
+ * sharing the same failure mode remain distinguishable without hovering.
+ */
+export function formatQueryShortLabel(query: EvalQueryItem, index: number): string {
+  const codeMatch = query.query_text.match(
+    /\b(?:[A-Z]{2,}[_-][A-Z0-9][A-Z0-9_-]*|X-[A-Za-z][A-Za-z0-9-]+|Art\.\s*\d+|v\d+\.\d+)\b/,
+  );
+  if (codeMatch) {
+    return `Q${index + 1} · ${codeMatch[0].replace(/\s+/g, " ")}`;
+  }
+  const stop = new Set(["what", "how", "when", "where", "which", "does", "should", "many", "long", "rule", "with", "that", "from", "into"]);
+  const keyword = query.query_text
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .split(/\s+/)
+    .find((w) => w.length >= 4 && !stop.has(w.toLowerCase()));
+  if (keyword) {
+    return `Q${index + 1} · ${keyword}`;
+  }
+  return `Q${index + 1} · ${formatFailureModeLabel(query.failure_mode)}`;
+}
+
+/**
+ * Escape CSV cell values and neutralize spreadsheet formula injection prefixes.
+ */
+export function escapeCsvCell(value: string | number | null | undefined): string {
+  let s = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }

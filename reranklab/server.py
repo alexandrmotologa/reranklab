@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
+import time
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -45,9 +48,12 @@ from reranklab.storage import StorageBackend, chunk_row_to_item, create_storage
 _FIRST_SENTENCE_RE = re.compile(r"^[^.!?\n]{15,220}[.!?]")
 
 
-def _hash_ip(request: Request, salt: str) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    client_ip = forwarded or (request.client.host if request.client else "unknown")
+def _hash_ip(request: Request, salt: str, trust_proxy: bool) -> str:
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        client_ip = forwarded or (request.client.host if request.client else "unknown")
+    else:
+        client_ip = request.client.host if request.client else "unknown"
     return hashlib.sha256(f"{salt}:{client_ip}".encode()).hexdigest()[:32]
 
 
@@ -111,18 +117,20 @@ def create_app(
                 return col
         raise HTTPException(status_code=404, detail="Collection not found.")
 
-    async def _check_external_limit(request: Request, action: str) -> None:
-        bucket = f"{action}:{_hash_ip(request, cfg.ip_salt)}"
-        allowed, _ = await store.consume_rate_limit(
-            bucket_key=bucket,
-            limit=RATE_LIMIT_EXTERNAL_PER_MIN,
-            window_seconds=RATE_LIMIT_WINDOW_SECONDS,
-        )
-        if not allowed:
-            raise HTTPException(
-                status_code=429,
-                detail="External model rate limit exceeded. Wait one minute or switch to deterministic mode.",
+    async def _check_external_limit(request: Request, action: str, cost: int = 1) -> None:
+        bucket = f"{action}:{_hash_ip(request, cfg.ip_salt, cfg.trust_proxy_headers)}"
+        steps = max(1, min(cost, RATE_LIMIT_EXTERNAL_PER_MIN + 1))
+        for _ in range(steps):
+            allowed, _ = await store.consume_rate_limit(
+                bucket_key=bucket,
+                limit=RATE_LIMIT_EXTERNAL_PER_MIN,
+                window_seconds=RATE_LIMIT_WINDOW_SECONDS,
             )
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail="External model rate limit exceeded. Wait one minute or switch to deterministic mode.",
+                )
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -259,6 +267,7 @@ def create_app(
                     enriched_text=ctx.enriched_text,
                     entities=ctx.entities,
                     token_count=tok_count,
+                    context_prefix_tokens=estimate_tokens(ctx.context_prefix),
                     is_seeded=False,
                 )
             )
@@ -284,10 +293,43 @@ def create_app(
         doc_id: str,
         workspace_id: str = Depends(get_workspace),
     ) -> dict[str, Any]:
+        # Identify chunk IDs owned by this custom doc so dangling eval queries are cleaned up
+        existing_rows = await store.get_chunks(workspace_id, collection_id)
+        removed_ids = {
+            r.id for r in existing_rows if r.doc_id == doc_id and not r.is_seeded
+        }
         deleted = await store.delete_document(workspace_id, collection_id, doc_id)
         if deleted == 0:
             raise HTTPException(status_code=404, detail="Custom document not found.")
-        return {"deleted_chunks": deleted, "doc_id": doc_id}
+
+        queries_updated = 0
+        queries_removed = 0
+        if removed_ids:
+            col_queries = await store.list_eval_queries(workspace_id, collection_id)
+            for q in col_queries:
+                if q.is_seeded:
+                    continue
+                if not any(cid in removed_ids for cid in q.expected_chunk_ids):
+                    continue
+                remaining_ids = [cid for cid in q.expected_chunk_ids if cid not in removed_ids]
+                if not remaining_ids:
+                    await store.delete_eval_query(workspace_id, q.id)
+                    queries_removed += 1
+                else:
+                    remaining_grades = {
+                        cid: grade for cid, grade in q.graded_relevance.items() if cid in remaining_ids
+                    }
+                    await store.update_eval_query_ground_truth(
+                        workspace_id, collection_id, q.id, remaining_ids, remaining_grades
+                    )
+                    queries_updated += 1
+
+        return {
+            "deleted_chunks": deleted,
+            "doc_id": doc_id,
+            "queries_updated": queries_updated,
+            "queries_removed": queries_removed,
+        }
 
     @app.post("/api/compare", response_model=CompareResponse)
     async def compare(
@@ -302,7 +344,9 @@ def create_app(
         ):
             await _check_external_limit(request, "rerank")
 
+        t_db = time.perf_counter()
         rows = await store.get_chunks(workspace_id, body.collection_id, query_text=body.query_text)
+        db_ms = (time.perf_counter() - t_db) * 1000.0
         if not rows:
             raise HTTPException(status_code=422, detail="Collection contains no chunks.")
 
@@ -318,6 +362,7 @@ def create_app(
             storage_backend=store.backend_name,
             lexical_engine=store.lexical_engine,
             eval_query=eval_query,
+            db_latency_ms=db_ms,
         )
 
     @app.post("/api/benchmarks/run", response_model=BenchmarkSuiteResponse)
@@ -335,12 +380,23 @@ def create_app(
             (body.reranker_mode == "cohere" and cfg.cohere_api_key)
             or (body.reranker_mode == "gemini" and cfg.gemini_api_key)
         ):
-            await _check_external_limit(request, "rerank_suite")
+            await _check_external_limit(request, "rerank_suite", cost=len(queries))
 
-        pairs = []
-        for q in queries:
-            rows = await store.get_chunks(workspace_id, body.collection_id, query_text=q.query_text)
-            pairs.append((q, rows))
+        t_db = time.perf_counter()
+        if store.lexical_engine == "pg_tsvector":
+            # Postgres computes vector + tsvector scores per query; fetch concurrently in bounded batch
+            row_lists = await asyncio.gather(
+                *(
+                    store.get_chunks(workspace_id, body.collection_id, query_text=q.query_text)
+                    for q in queries
+                )
+            )
+            pairs = list(zip(queries, row_lists, strict=True))
+        else:
+            # Local SQLite mode computes embeddings & BM25 in Python; load chunks once
+            base_rows = await store.get_chunks(workspace_id, body.collection_id)
+            pairs = [(q, [replace(r) for r in base_rows]) for q in queries]
+        db_ms = (time.perf_counter() - t_db) * 1000.0
 
         result = await execute_suite_benchmark(
             query_rows_pairs=pairs,
@@ -348,6 +404,7 @@ def create_app(
             settings=cfg,
             storage_backend=store.backend_name,
             lexical_engine=store.lexical_engine,
+            db_latency_ms=db_ms,
         )
 
         summary = {
@@ -355,13 +412,16 @@ def create_app(
                 "recall_at_1": agg.recall_at_1,
                 "recall_at_3": agg.recall_at_3,
                 "recall_at_5": agg.recall_at_5,
+                "recall_at_k": agg.recall_at_k,
                 "mrr": agg.mrr,
                 "ndcg_at_5": agg.ndcg_at_5,
+                "ndcg_at_k": agg.ndcg_at_k,
                 "median_latency_ms": agg.median_latency_ms,
             }
             for sid, agg in result.aggregates.items()
         }
         summary["avg_token_savings_pct"] = result.avg_token_savings_pct
+        summary["avg_contextual_savings_pct"] = result.avg_contextual_savings_pct
 
         await store.save_run(
             workspace_id=workspace_id,

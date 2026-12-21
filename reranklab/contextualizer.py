@@ -23,7 +23,10 @@ _ENTITY_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _IGNORED_ACRONYMS: frozenset[str] = frozenset(
-    {"THE", "AND", "FOR", "NOT", "WITH", "FROM", "THIS", "THAT", "ALL", "ANY", "MUST", "WILL"}
+    {
+        "THE", "AND", "FOR", "NOT", "WITH", "FROM", "THIS", "THAT", "ALL", "ANY", "MUST", "WILL",
+        "PDF", "CSV", "RAM", "CPU", "JSON", "POST", "EUR", "NET", "NDA", "CET", "UTC", "URL", "DNS",
+    }
 )
 
 
