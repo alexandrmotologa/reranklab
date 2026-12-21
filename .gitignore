@@ -28,8 +28,9 @@ next-env.d.ts
 .env*.local
 !.env.example
 
-# Vercel
+# Vercel & Supabase CLI temp state
 .vercel/
+supabase/.temp/
 
 # OS / Editor
 .DS_Store

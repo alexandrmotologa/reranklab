@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="squircle-clip">
+      <rect x="24" y="24" width="976" height="976" rx="220" />
+    </clipPath>
+    <linearGradient id="accent-cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="accent-emerald" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <filter id="soft-shadow" x="-12%" y="-12%" width="124%" height="124%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#0f172a" flood-opacity="0.12" />
+    </filter>
+  </defs>
+
+  <!-- Clean white squircle container -->
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="#ffffff" stroke="#e2e8f0" stroke-width="6" />
+
+  <g clip-path="url(#squircle-clip)">
+    <g transform="translate(512, 512)" filter="url(#soft-shadow)">
+      <!-- Hexagonal architectural gateway frame -->
+      <polygon
+        points="0,-404 350,-202 350,202 0,404 -350,202 -350,-202"
+        fill="#f8fafc"
+        stroke="#0f172a"
+        stroke-width="36"
+        stroke-linejoin="round"
+      />
+      <!-- Subtle inner precision ring -->
+      <polygon
+        points="0,-350 303,-175 303,175 0,350 -303,175 -303,-175"
+        fill="none"
+        stroke="#1d4ed8"
+        stroke-opacity="0.22"
+        stroke-width="5"
+        stroke-dasharray="16 14"
+        stroke-linejoin="round"
+      />
+
+      <!-- Lynx head scaled cleanly inside the hexagonal gateway -->
+      <g transform="translate(0, 22) scale(0.84)">
+        <!-- Watertight solid base silhouette (Zero-Leak Rule) -->
+        <path
+          d="M 0,-182
+             L 62,-172 L 116,-192 L 178,-308 L 210,-234 L 208,-112
+             L 254,-46 L 284,48 L 236,126 L 164,188 L 106,244
+             L 56,268 L 0,276
+             L -56,268 L -106,244 L -164,188 L -236,126 L -284,48
+             L -254,-46 L -208,-112 L -210,-234 L -178,-308 L -116,-192 L -62,-172 Z"
+          fill="#0f172a"
+        />
+
+        <!-- Left & Right Ears + Tufted Tips -->
+        <polygon points="-116,-192 -178,-278 -208,-112" fill="#1e293b" />
+        <polygon points="-130,-176 -170,-242 -190,-122" fill="#475569" />
+        <polygon points="-150,-172 -170,-226 -178,-140" fill="#0f172a" />
+        <polygon points="-178,-278 -190,-326 -160,-266" fill="#06b6d4" />
+
+        <polygon points="116,-192 178,-278 208,-112" fill="#0f172a" />
+        <polygon points="130,-176 170,-242 190,-122" fill="#334155" />
+        <polygon points="150,-172 170,-226 178,-140" fill="#020617" />
+        <polygon points="178,-278 190,-326 160,-266" fill="#0284c7" />
+
+        <!-- Crown & Forehead Facets -->
+        <polygon points="0,-182 -62,-172 -116,-192 0,-96" fill="#475569" />
+        <polygon points="0,-182 62,-172 116,-192 0,-96" fill="#1e293b" />
+        <polygon points="0,-182 -34,-118 0,-96 34,-118" fill="#64748b" />
+
+        <!-- Emerald Rank-1 Diamond Crest -->
+        <polygon points="0,-168 -18,-126 0,-108 18,-126" fill="url(#accent-emerald)" />
+
+        <!-- Temples & Upper Cheeks -->
+        <polygon points="-116,-192 -208,-112 -152,-54 0,-96" fill="#334155" />
+        <polygon points="116,-192 208,-112 152,-54 0,-96" fill="#1e293b" />
+        <polygon points="-152,-54 -56,-76 0,-96 -34,-26" fill="#475569" />
+        <polygon points="152,-54 56,-76 0,-96 34,-26" fill="#1e293b" />
+
+        <!-- Flared Lynx Cheek Ruffs -->
+        <polygon points="-208,-112 -254,-46 -170,6 -152,-54" fill="#475569" />
+        <polygon points="-254,-46 -284,48 -184,66 -170,6" fill="#334155" />
+        <polygon points="-284,48 -236,126 -142,126 -184,66" fill="#475569" />
+        <polygon points="-236,126 -164,188 -88,162 -142,126" fill="#1e293b" />
+
+        <polygon points="208,-112 254,-46 170,6 152,-54" fill="#1e293b" />
+        <polygon points="254,-46 284,48 184,66 170,6" fill="#0f172a" />
+        <polygon points="284,48 236,126 142,126 184,66" fill="#334155" />
+        <polygon points="236,126 164,188 88,162 142,126" fill="#0f172a" />
+
+        <!-- Cheek ruff facet markings (polygon facets, zero strokes) -->
+        <polygon points="-244,58 -198,74 -216,108" fill="#0f172a" />
+        <polygon points="244,58 198,74 216,108" fill="#020617" />
+        <polygon points="-184,66 -142,126 -110,84" fill="#64748b" />
+        <polygon points="184,66 142,126 110,84" fill="#475569" />
+
+        <!-- Under-Eye Planes & Nose Bridge (drawn BEFORE eyes!) -->
+        <polygon points="-152,-54 -136,4 -110,84 -34,68 -34,-26" fill="#475569" />
+        <polygon points="152,-54 136,4 110,84 34,68 34,-26" fill="#1e293b" />
+        <polygon points="0,-96 -34,-26 -30,68 0,74" fill="#64748b" />
+        <polygon points="0,-96 34,-26 30,68 0,74" fill="#334155" />
+
+        <!-- Lateral Muzzle & Whisker Pads (horizontal slate-silver facets) -->
+        <polygon points="-110,84 -30,68 -38,128 -116,126" fill="#cbd5e1" />
+        <polygon points="110,84 30,68 38,128 116,126" fill="#94a3b8" />
+        <polygon points="-116,126 -142,126 -110,84" fill="#64748b" />
+        <polygon points="116,126 142,126 110,84" fill="#475569" />
+
+        <!-- Compact Felid Nose -->
+        <polygon points="0,68 -36,62 -24,96 0,110" fill="#020617" />
+        <polygon points="0,68 36,62 24,96 0,110" fill="#0f172a" />
+        <polygon points="-24,66 0,70 24,66 0,78" fill="#334155" />
+
+        <!-- Lower Jaw & Chin Bib -->
+        <polygon points="0,110 -38,128 -88,162 0,180" fill="#475569" />
+        <polygon points="0,110 38,128 88,162 0,180" fill="#1e293b" />
+        <polygon points="-88,162 -106,244 -56,268 0,180" fill="#1e293b" />
+        <polygon points="88,162 106,244 56,268 0,180" fill="#0f172a" />
+        <polygon points="0,180 -56,268 0,276 56,268" fill="#334155" />
+        <polygon points="0,194 -34,254 0,264 34,254" fill="#94a3b8" />
+
+        <!-- Sharp Alert Predator Eyes (rendered ON TOP, canted upward toward ears) -->
+        <polygon points="-156,-48 -58,-28 -44,-6 -126,-2" fill="#020617" />
+        <polygon points="156,-48 58,-28 44,-6 126,-2" fill="#020617" />
+
+        <!-- Irises -->
+        <polygon points="-140,-40 -66,-24 -56,-10 -118,-10" fill="url(#accent-cyan)" />
+        <polygon points="140,-40 66,-24 56,-10 118,-10" fill="url(#accent-cyan)" />
+
+        <!-- Slit pupils & specular highlights -->
+        <polygon points="-104,-34 -94,-32 -96,-10 -104,-10" fill="#020617" />
+        <polygon points="94,-32 104,-34 104,-10 96,-10" fill="#020617" />
+        <polygon points="-122,-32 -110,-30 -112,-21 -122,-22" fill="#f0f9ff" />
+        <polygon points="78,-26 88,-28 86,-19 78,-18" fill="#f0f9ff" />
+      </g>
+    </g>
+  </g>
+</svg>

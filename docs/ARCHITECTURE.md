@@ -42,8 +42,9 @@
    - `bm25`: PostgreSQL `ts_rank_cd` (on Supabase) or Okapi BM25 (on SQLite) over raw chunk text.
    - `hybrid_rrf`: weighted Reciprocal Rank Fusion combining dense and lexical ranks.
    - `contextual_rerank`: contextual RRF over `embedding_ctx` and `tsv_ctx` fetching Top-`N` candidates (`candidate_pool`), followed by pairwise reranking to emit Top-`K`.
-3. Every chunk returned in the comparator includes its rank delta relative to `dense` (`rank_dense - rank_strategy`), exact sub-scores, graded relevance label when running a known evaluation query, and a structured feature breakdown for the reranker stage.
-4. `POST /api/benchmarks/run` executes the same comparator over every evaluation query in a collection, aggregates macro `Recall@1`, `Recall@3`, `Recall@5`, `Recall@10`, `MRR`, `NDCG@5`, median latency, p95 latency, and raw-vs-reranked prompt token counts, then persists a snapshot to `reranklab_runs`.
+3. Every chunk returned in the comparator includes its rank delta relative to `dense` (`rank_dense - rank_strategy`), exact sub-scores, `context_prefix_tokens` overhead, graded relevance label when running a known evaluation query, and a structured weighted feature breakdown for the reranker stage.
+4. `POST /api/benchmarks/run` executes the same comparator over every evaluation query in a collection, aggregates macro `Recall@1`, `Recall@3`, `Recall@5`, `Recall@K`, `MRR`, `NDCG@5`, `NDCG@K`, median latency, p95 latency, database latency, and raw-vs-contextualized prompt token counts, then persists a snapshot to `reranklab_runs`.
+5. `DELETE /api/corpus/{collection_id}/{doc_id}` removes custom document chunks and prunes dangling references from custom evaluation queries (deleting any custom query left with zero expected chunks).
 
 ## Vercel hybrid routing
 
@@ -54,7 +55,7 @@ In local development, `next.config.ts` rewrites `/api/:path*` to `http://127.0.0
 - Payload limits enforce 2 MB max upload size, 30,000 characters per ingested document, 150 custom chunks per workspace, and 500 characters per query.
 - Numeric parameters are validated with Pydantic v2 bounds (`k_cutoff` in `[1, 20]`, `candidate_pool` in `[k_cutoff, 40]`, `rrf_k` in `[1, 200]`, weights in `[0.0, 2.0]`).
 - When `COHERE_API_KEY` or `GEMINI_API_KEY` is absent, times out, or fails schema validation, the backend falls back to the deterministic local contextualizer and pairwise reranker and reports the active mode in the response payload.
-- Optional external reranker/contextualizer calls check `reranklab_consume_rate_limit` using a salted SHA-256 hash of the client IP.
+- Optional external reranker/contextualizer calls check `reranklab_consume_rate_limit` using a salted SHA-256 hash of the client IP (consuming quota proportional to suite query count; `X-Forwarded-For` is trusted only when `RERANKLAB_TRUST_PROXY=true`).
 - React renders document text and contextual headers exclusively as plain text nodes without `dangerouslySetInnerHTML`.
 
 ## Companion repositories
