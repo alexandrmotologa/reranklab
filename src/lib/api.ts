@@ -69,40 +69,61 @@ export function fetchChunks(collectionId: string): Promise<ChunkItem[]> {
   return apiRequest<ChunkItem[]>(`/api/collections/${encodeURIComponent(collectionId)}/chunks`);
 }
 
-export function fetchQueries(collectionId: string): Promise<EvalQueryItem[]> {
-  return apiRequest<EvalQueryItem[]>(`/api/collections/${encodeURIComponent(collectionId)}/queries`);
+export function fetchQueries(
+  collectionId: string,
+  signal?: AbortSignal,
+): Promise<EvalQueryItem[]> {
+  return apiRequest<EvalQueryItem[]>(
+    `/api/collections/${encodeURIComponent(collectionId)}/queries`,
+    { signal },
+  );
 }
 
-export function runCompare(payload: {
-  collection_id: string;
-  query_text: string;
-  eval_query_id?: string | null;
-  k_cutoff: number;
-  candidate_pool: number;
-  rrf_k: number;
-  w_vec: number;
-  w_lex: number;
-  reranker_mode: RerankerMode;
-}): Promise<CompareResponse> {
+export function runCompare(
+  payload: {
+    collection_id: string;
+    query_text: string;
+    eval_query_id?: string | null;
+    k_cutoff: number;
+    candidate_pool: number;
+    rrf_k: number;
+    w_vec: number;
+    w_lex: number;
+    reranker_mode: RerankerMode;
+  },
+  signal?: AbortSignal,
+): Promise<CompareResponse> {
   return apiRequest<CompareResponse>("/api/compare", {
     method: "POST",
     body: JSON.stringify(payload),
+    signal,
   });
 }
 
-export function runBenchmarkSuite(payload: {
-  collection_id: string;
-  k_cutoff: number;
-  candidate_pool: number;
-  rrf_k: number;
-  w_vec: number;
-  w_lex: number;
-  reranker_mode: RerankerMode;
-}): Promise<BenchmarkSuiteResponse> {
+export function runBenchmarkSuite(
+  payload: {
+    collection_id: string;
+    k_cutoff: number;
+    candidate_pool: number;
+    rrf_k: number;
+    w_vec: number;
+    w_lex: number;
+    reranker_mode: RerankerMode;
+  },
+  signal?: AbortSignal,
+): Promise<BenchmarkSuiteResponse> {
   return apiRequest<BenchmarkSuiteResponse>("/api/benchmarks/run", {
     method: "POST",
     body: JSON.stringify(payload),
+    signal,
   });
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
 }
 
 export function fetchBenchmarkRuns(collectionId?: string): Promise<SavedRunItem[]> {

@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { DownloadSimple, Play, Printer, WarningCircle } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowCounterClockwise, DownloadSimple, Play, Printer, WarningCircle } from "@phosphor-icons/react";
 import { MetricBarChart } from "@/components/MetricBarChart";
 import { RankLiftBadge } from "@/components/RankLiftBadge";
 import {
@@ -10,6 +10,7 @@ import {
   fetchCollections,
   fetchHealth,
   formatFailureModeLabel,
+  isAbortError,
   runBenchmarkSuite,
 } from "@/lib/api";
 import type {
@@ -35,6 +36,7 @@ export default function BenchmarksPage() {
   const [history, setHistory] = useState<SavedRunItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const suiteAbortRef = useRef<AbortController | null>(null);
 
   const loadHistory = useCallback(async (colId: string) => {
     try {
@@ -70,28 +72,63 @@ export default function BenchmarksPage() {
       setWVec(wv.toFixed(1));
       setWLex(wl.toFixed(1));
 
+      suiteAbortRef.current?.abort();
+      const controller = new AbortController();
+      suiteAbortRef.current = controller;
+
       setLoading(true);
       setError(null);
       try {
-        const res = await runBenchmarkSuite({
-          collection_id: colId,
-          k_cutoff: k,
-          candidate_pool: pool,
-          rrf_k: kr,
-          w_vec: wv,
-          w_lex: wl,
-          reranker_mode: rerankerMode,
-        });
-        setSuite(res);
-        void loadHistory(colId);
+        const res = await runBenchmarkSuite(
+          {
+            collection_id: colId,
+            k_cutoff: k,
+            candidate_pool: pool,
+            rrf_k: kr,
+            w_vec: wv,
+            w_lex: wl,
+            reranker_mode: rerankerMode,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setSuite(res);
+          void loadHistory(colId);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Benchmark run failed.");
+        if (!isAbortError(err)) {
+          setError(err instanceof Error ? err.message : "Benchmark run failed.");
+        }
       } finally {
-        setLoading(false);
+        if (suiteAbortRef.current === controller) {
+          setLoading(false);
+        }
       }
     },
     [loadHistory, parseBoundedParams, rerankerMode],
   );
+
+  useEffect(() => {
+    return () => {
+      suiteAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleLoadRunParams = (item: SavedRunItem) => {
+    setKCutoff(String(item.k_cutoff));
+    setCandidatePool(String(item.candidate_pool));
+    setRrfK(String(item.rrf_k));
+    setWVec(item.w_vec.toFixed(1));
+    setWLex(item.w_lex.toFixed(1));
+    if (
+      item.reranker_mode === "deterministic" ||
+      item.reranker_mode === "cohere" ||
+      item.reranker_mode === "gemini"
+    ) {
+      setRerankerMode(item.reranker_mode);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   useEffect(() => {
     let active = true;
@@ -526,7 +563,9 @@ export default function BenchmarksPage() {
                   <th className="px-3 py-2 text-right">Queries</th>
                   <th className="px-3 py-2 text-right">Ctx+RR MRR</th>
                   <th className="px-3 py-2 text-right">Ctx+RR NDCG@K</th>
-                  <th className="px-4 py-2 text-right">Created</th>
+                  <th className="px-3 py-2 text-right">Net Saved</th>
+                  <th className="px-3 py-2 text-right">Created</th>
+                  <th className="px-4 py-2 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -535,21 +574,76 @@ export default function BenchmarksPage() {
                     | { mrr?: number; ndcg_at_5?: number; ndcg_at_k?: number }
                     | undefined;
                   const ndcgVal = ctxMetrics?.ndcg_at_k ?? ctxMetrics?.ndcg_at_5;
+                  const netSavedVal =
+                    typeof item.metrics_summary.avg_contextual_savings_pct === "number"
+                      ? item.metrics_summary.avg_contextual_savings_pct
+                      : null;
+                  const curCtx = suite?.aggregates.contextual_rerank;
+                  const isCurrent = suite?.run_id === item.id;
+                  const mrrDiff =
+                    !isCurrent && curCtx && ctxMetrics?.mrr !== undefined
+                      ? curCtx.mrr - ctxMetrics.mrr
+                      : null;
+                  const ndcgDiff =
+                    !isCurrent && curCtx && ndcgVal !== undefined
+                      ? curCtx.ndcg_at_k - ndcgVal
+                      : null;
+                  const savedDiff =
+                    !isCurrent && suite && netSavedVal !== null
+                      ? suite.avg_contextual_savings_pct - netSavedVal
+                      : null;
+
+                  const fmtDiff = (d: number | null, digits: number, suffix = "") => {
+                    if (d === null || Math.abs(d) < 0.0005) return null;
+                    const cls = d > 0 ? "text-[#047857]" : "text-[#B91C1C]";
+                    return (
+                      <span className={`ml-1 text-[10.5px] font-semibold ${cls}`}>
+                        ({d > 0 ? "+" : ""}
+                        {d.toFixed(digits)}
+                        {suffix})
+                      </span>
+                    );
+                  };
+
                   return (
-                    <tr key={item.id}>
-                      <td className="font-mono-data px-4 py-2 text-[#0F172A]">{item.id}</td>
+                    <tr key={item.id} className={isCurrent ? "bg-[#EFF6FF]/50" : undefined}>
+                      <td className="font-mono-data px-4 py-2 text-[#0F172A]">
+                        {item.id}
+                        {isCurrent && (
+                          <span className="nowrap-ctrl ml-1.5 rounded bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#1D4ED8]">
+                            Current
+                          </span>
+                        )}
+                      </td>
                       <td className="font-mono-data px-3 py-2 text-[#475569]">
                         K={item.k_cutoff} N={item.candidate_pool} k={item.rrf_k} ({item.w_vec}/{item.w_lex})
                       </td>
                       <td className="font-mono-data px-3 py-2 text-right">{item.query_count}</td>
                       <td className="font-mono-data px-3 py-2 text-right font-medium text-[#0F172A]">
                         {ctxMetrics?.mrr !== undefined ? ctxMetrics.mrr.toFixed(3) : "N/A"}
+                        {fmtDiff(mrrDiff, 3)}
                       </td>
                       <td className="font-mono-data px-3 py-2 text-right font-medium text-[#0F172A]">
                         {ndcgVal !== undefined ? ndcgVal.toFixed(3) : "N/A"}
+                        {fmtDiff(ndcgDiff, 3)}
                       </td>
-                      <td className="font-mono-data px-4 py-2 text-right text-[#475569]">
+                      <td className="font-mono-data px-3 py-2 text-right text-[#334155]">
+                        {netSavedVal !== null ? `-${netSavedVal.toFixed(1)}%` : "N/A"}
+                        {fmtDiff(savedDiff, 1, "%")}
+                      </td>
+                      <td className="font-mono-data px-3 py-2 text-right text-[#475569]">
                         {new Date(item.created_at).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleLoadRunParams(item)}
+                          className="nowrap-ctrl inline-flex cursor-pointer items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
+                        >
+                          <ArrowCounterClockwise size={12} aria-hidden="true" />
+                          Load params
+                          <span className="sr-only"> from {item.id}</span>
+                        </button>
                       </td>
                     </tr>
                   );

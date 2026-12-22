@@ -20,6 +20,7 @@ from reranklab.models import (
     RankedChunkHit,
     RankStatus,
     RerankerMode,
+    Stage1Diagnostic,
     StrategyId,
     StrategyResult,
     SuiteRunRequest,
@@ -286,6 +287,27 @@ async def execute_compare(
     bm25_ids = [cid for cid, _ in bm25_sorted]
     rrf_ids = [cid for cid, _ in rrf_sorted]
     ctx_ids = [cid for cid, _ in reranked_sorted]
+    ctx_pool_rank_map = {cid: idx for idx, (cid, _) in enumerate(ctx_rrf_sorted, start=1)}
+    ctx_rerank_pos_map = {cid: idx for idx, (cid, _) in enumerate(reranked_sorted, start=1)}
+    top_k_ctx_set = set(ctx_ids[: request.k_cutoff])
+    missed_in_pool: list[str] = []
+    in_pool_below_k: list[str] = []
+    diag_pool_ranks: dict[str, int] = {}
+    diag_reranked_ranks: dict[str, int] = {}
+    if has_gt:
+        for cid in expected_ids:
+            if graded.get(cid, 0) <= 0:
+                continue
+            pool_rank = ctx_pool_rank_map.get(cid)
+            if pool_rank is not None:
+                diag_pool_ranks[cid] = pool_rank
+            if cid in ctx_rerank_pos_map:
+                diag_reranked_ranks[cid] = ctx_rerank_pos_map[cid]
+            if cid not in top_k_ctx_set:
+                if pool_rank is None or pool_rank > pool_limit:
+                    missed_in_pool.append(cid)
+                else:
+                    in_pool_below_k.append(cid)
 
     strategies: dict[StrategyId, StrategyResult] = {
         "dense": StrategyResult(
@@ -361,6 +383,12 @@ async def execute_compare(
             saved_tokens=saved_tokens,
             savings_pct=round(savings_pct, 1),
             contextual_savings_pct=round(ctx_savings_pct, 1),
+        ),
+        stage1_diagnostic=Stage1Diagnostic(
+            missed_in_pool=missed_in_pool,
+            in_pool_below_k=in_pool_below_k,
+            pool_ranks=diag_pool_ranks,
+            reranked_ranks=diag_reranked_ranks,
         ),
         strategies=strategies,
     )

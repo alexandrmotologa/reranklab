@@ -307,3 +307,80 @@ def test_rank_status_classification() -> None:
     assert _classify_rank_status(5, 1) == "improved"
     assert _classify_rank_status(1, 3) == "dropped"
     assert _classify_rank_status(2, 2) == "same"
+
+
+def test_chunker_ignores_headings_inside_fenced_code_blocks() -> None:
+    md = (
+        "# Deployment Guide\n"
+        "Run the script below.\n\n"
+        "```bash\n"
+        "# This is a bash comment, not a Markdown heading\n"
+        "echo ready\n"
+        "```\n\n"
+        "## Verification\n"
+        "~~~python\n"
+        "# Python comment inside tilde fence\n"
+        "print('ok')\n"
+        "~~~\n"
+    )
+    chunks = split_document("Deployment Guide", md)
+    assert len(chunks) == 2
+    assert chunks[0].section_path == "Deployment Guide"
+    assert "# This is a bash comment" in chunks[0].raw_text
+    assert chunks[1].section_path == "Deployment Guide > Verification"
+    assert "# Python comment inside tilde fence" in chunks[1].raw_text
+
+
+def test_stage1_diagnostic_separates_pool_miss_and_below_k() -> None:
+    seeded = build_seeded_chunks()
+    rows = [
+        ScoredChunkRow(
+            id=str(r["id"]),
+            collection_id=str(r["collection_id"]),
+            doc_id=str(r["doc_id"]),
+            doc_title=str(r["doc_title"]),
+            section_path=str(r["section_path"]),
+            raw_text=str(r["raw_text"]),
+            context_prefix=str(r["context_prefix"]),
+            enriched_text=str(r["enriched_text"]),
+            entities=list(r["entities"]),  # type: ignore[arg-type]
+            token_count=int(r["token_count"]),  # type: ignore[arg-type]
+            is_seeded=True,
+            embedding_raw=list(r["embedding_raw"]),  # type: ignore[arg-type]
+            embedding_ctx=list(r["embedding_ctx"]),  # type: ignore[arg-type]
+        )
+        for r in seeded
+        if r["collection_id"] == "eu-compliance-billing"
+    ]
+    eval_q = EvalQueryItem(
+        id="q_diag",
+        collection_id="eu-compliance-billing",
+        query_text="What is the GDPR Art. 33 deadline for supervisory breach notification?",
+        failure_mode="pronoun_orphan",
+        expected_chunk_ids=["eu_01", "eu_18"],
+        graded_relevance={"eu_01": 2, "eu_18": 1},
+        is_seeded=False,
+    )
+    res = asyncio.run(
+        execute_compare(
+            rows=rows,
+            request=CompareRequest(
+                collection_id="eu-compliance-billing",
+                query_text=eval_q.query_text,
+                eval_query_id=eval_q.id,
+                k_cutoff=1,
+                candidate_pool=5,
+            ),
+            settings=_dummy_settings(),
+            storage_backend="sqlite_wal",
+            lexical_engine="okapi_bm25",
+            eval_query=eval_q,
+        )
+    )
+    assert res.stage1_diagnostic.pool_ranks["eu_01"] == 1
+    assert "eu_01" not in res.stage1_diagnostic.missed_in_pool
+    assert "eu_01" not in res.stage1_diagnostic.in_pool_below_k
+    # eu_18 is unrelated to GDPR Art. 33 and should be flagged as missed or below K
+    assert ("eu_18" in res.stage1_diagnostic.missed_in_pool) or (
+        "eu_18" in res.stage1_diagnostic.in_pool_below_k
+    )

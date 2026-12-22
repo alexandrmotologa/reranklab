@@ -178,6 +178,13 @@ class TokenEfficiencySummary(BaseModel):
     contextual_savings_pct: float = 0.0
 
 
+class Stage1Diagnostic(BaseModel):
+    missed_in_pool: list[str] = Field(default_factory=list)
+    in_pool_below_k: list[str] = Field(default_factory=list)
+    pool_ranks: dict[str, int] = Field(default_factory=dict)
+    reranked_ranks: dict[str, int] = Field(default_factory=dict)
+
+
 class CompareResponse(BaseModel):
     collection_id: str
     query_text: str
@@ -200,6 +207,7 @@ class CompareResponse(BaseModel):
     db_latency_ms: float = 0.0
     zero_lexical_match: bool
     token_efficiency: TokenEfficiencySummary
+    stage1_diagnostic: Stage1Diagnostic = Field(default_factory=Stage1Diagnostic)
     strategies: dict[StrategyId, StrategyResult]
 
 

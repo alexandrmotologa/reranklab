@@ -184,6 +184,12 @@ CREATE POLICY reranklab_queries_delete ON public.reranklab_eval_queries
   FOR DELETE TO anon, authenticated
   USING (is_seeded = false AND workspace_id = nullif(current_setting('app.workspace_id', true), ''));
 
+DROP POLICY IF EXISTS reranklab_queries_update ON public.reranklab_eval_queries;
+CREATE POLICY reranklab_queries_update ON public.reranklab_eval_queries
+  FOR UPDATE TO anon, authenticated
+  USING (is_seeded = false AND workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (is_seeded = false AND workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
 DROP POLICY IF EXISTS reranklab_runs_all ON public.reranklab_runs;
 CREATE POLICY reranklab_runs_all ON public.reranklab_runs
   FOR ALL TO anon, authenticated
@@ -200,7 +206,7 @@ CREATE POLICY reranklab_rate_limits_self ON public.reranklab_rate_limits
 GRANT SELECT, INSERT, UPDATE ON public.reranklab_workspaces TO anon, authenticated;
 GRANT SELECT, INSERT ON public.reranklab_collections TO anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON public.reranklab_chunks TO anon, authenticated;
-GRANT SELECT, INSERT, DELETE ON public.reranklab_eval_queries TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.reranklab_eval_queries TO anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON public.reranklab_runs TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.reranklab_rate_limits TO anon, authenticated;
 
@@ -651,5 +657,37 @@ BEGIN
   INTO v_count, v_reset;
 
   RETURN QUERY SELECT (v_count <= p_limit), v_count, v_reset;
+END;
+$$;
+
+-- RPC 11: Atomically update a custom evaluation query's ground-truth chunks
+CREATE OR REPLACE FUNCTION public.reranklab_update_query_ground_truth(
+  p_workspace_id text,
+  p_collection_id text,
+  p_query_id text,
+  p_expected_chunk_ids jsonb,
+  p_graded_relevance jsonb
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_updated integer;
+BEGIN
+  PERFORM set_config('app.workspace_id', coalesce(p_workspace_id, ''), true);
+
+  UPDATE public.reranklab_eval_queries
+  SET
+    expected_chunk_ids = coalesce(p_expected_chunk_ids, '[]'::jsonb),
+    graded_relevance = coalesce(p_graded_relevance, '{}'::jsonb)
+  WHERE id = p_query_id
+    AND collection_id = p_collection_id
+    AND workspace_id = p_workspace_id
+    AND is_seeded = false;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  RETURN v_updated;
 END;
 $$;

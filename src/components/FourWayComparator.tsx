@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CaretDown,
   CaretUp,
@@ -15,6 +15,7 @@ import {
   formatFailureModeLabel,
   formatMetric,
   formatQueryShortLabel,
+  isAbortError,
   runCompare,
 } from "@/lib/api";
 import type {
@@ -76,6 +77,8 @@ export function FourWayComparator() {
   const [error, setError] = useState<string | null>(null);
   const [expandedHit, setExpandedHit] = useState<string | null>(null);
   const [pendingQueryOverride, setPendingQueryOverride] = useState<string | null>(null);
+  const compareAbortRef = useRef<AbortController | null>(null);
+  const queriesAbortRef = useRef<AbortController | null>(null);
 
   const executeCompareQuery = useCallback(
     async (opts: {
@@ -94,29 +97,49 @@ export function FourWayComparator() {
         setError("Set at least one RRF weight (vector or lexical) above 0.");
         return;
       }
+      compareAbortRef.current?.abort();
+      const controller = new AbortController();
+      compareAbortRef.current = controller;
+
       setLoading(true);
       setError(null);
       try {
-        const res = await runCompare({
-          collection_id: opts.collectionId,
-          query_text: opts.text.trim(),
-          eval_query_id: opts.evalId,
-          k_cutoff: opts.k,
-          candidate_pool: Math.max(opts.pool, opts.k),
-          rrf_k: opts.kRrf,
-          w_vec: opts.wv,
-          w_lex: opts.wl,
-          reranker_mode: opts.mode,
-        });
-        setResult(res);
+        const res = await runCompare(
+          {
+            collection_id: opts.collectionId,
+            query_text: opts.text.trim(),
+            eval_query_id: opts.evalId,
+            k_cutoff: opts.k,
+            candidate_pool: Math.max(opts.pool, opts.k),
+            rrf_k: opts.kRrf,
+            w_vec: opts.wv,
+            w_lex: opts.wl,
+            reranker_mode: opts.mode,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setResult(res);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to run comparison.");
+        if (!isAbortError(err)) {
+          setError(err instanceof Error ? err.message : "Failed to run comparison.");
+        }
       } finally {
-        setLoading(false);
+        if (compareAbortRef.current === controller) {
+          setLoading(false);
+        }
       }
     },
     [],
   );
+
+  useEffect(() => {
+    return () => {
+      compareAbortRef.current?.abort();
+      queriesAbortRef.current?.abort();
+    };
+  }, []);
 
   // Initial load: collections + health
   useEffect(() => {
@@ -160,10 +183,15 @@ export function FourWayComparator() {
   useEffect(() => {
     if (!selectedCollection) return;
     let active = true;
+    queriesAbortRef.current?.abort();
+    compareAbortRef.current?.abort();
+    const qController = new AbortController();
+    queriesAbortRef.current = qController;
+
     setBootLoading(true);
-    fetchQueries(selectedCollection)
+    fetchQueries(selectedCollection, qController.signal)
       .then(async (qList) => {
-        if (!active) return;
+        if (!active || qController.signal.aborted) return;
         setQueries(qList);
         if (pendingQueryOverride) {
           const override = pendingQueryOverride;
@@ -206,7 +234,7 @@ export function FourWayComparator() {
         }
       })
       .catch((err) => {
-        if (active) {
+        if (active && !isAbortError(err)) {
           setError(err instanceof Error ? err.message : "Failed to load evaluation queries.");
         }
       })
@@ -215,6 +243,7 @@ export function FourWayComparator() {
       });
     return () => {
       active = false;
+      qController.abort();
     };
     // Intentionally only trigger when collection changes; slider tweaks use the Run button
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -672,7 +701,11 @@ export function FourWayComparator() {
                 key={sid}
                 strategy={strat}
                 kCutoff={result.k_cutoff}
+                candidatePool={result.candidate_pool}
                 hasGroundTruth={result.has_ground_truth}
+                stage1Diagnostic={
+                  sid === "contextual_rerank" ? result.stage1_diagnostic : undefined
+                }
                 expandedHit={expandedHit}
                 onToggleExpand={(key) =>
                   setExpandedHit((prev) => (prev === key ? null : key))
@@ -689,7 +722,9 @@ export function FourWayComparator() {
 interface StrategyColumnProps {
   strategy: StrategyResult;
   kCutoff: number;
+  candidatePool: number;
   hasGroundTruth: boolean;
+  stage1Diagnostic?: CompareResponse["stage1_diagnostic"];
   expandedHit: string | null;
   onToggleExpand: (key: string) => void;
 }
@@ -697,11 +732,18 @@ interface StrategyColumnProps {
 function StrategyColumn({
   strategy,
   kCutoff,
+  candidatePool,
   hasGroundTruth,
+  stage1Diagnostic,
   expandedHit,
   onToggleExpand,
 }: StrategyColumnProps) {
   const isContextual = strategy.strategy === "contextual_rerank";
+  const hasStage1Misses =
+    isContextual &&
+    hasGroundTruth &&
+    stage1Diagnostic &&
+    (stage1Diagnostic.missed_in_pool.length > 0 || stage1Diagnostic.in_pool_below_k.length > 0);
 
   return (
     <section
@@ -754,6 +796,31 @@ function StrategyColumn({
           </div>
         )}
       </div>
+
+      {hasStage1Misses && stage1Diagnostic && (
+        <div className="space-y-1 border-b border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2 text-[11.5px] text-[#92400E]">
+          {stage1Diagnostic.missed_in_pool.map((cid) => {
+            const pRank = stage1Diagnostic.pool_ranks[cid];
+            return (
+              <p key={`miss-${cid}`}>
+                <span className="font-mono-data font-semibold">{cid}</span> missed Stage-1 pool (N={candidatePool}
+                {pRank ? `, pool #${pRank}` : ""}). Raise Pool N.
+              </p>
+            );
+          })}
+          {stage1Diagnostic.in_pool_below_k.map((cid) => {
+            const pRank = stage1Diagnostic.pool_ranks[cid];
+            const rRank = stage1Diagnostic.reranked_ranks[cid];
+            return (
+              <p key={`below-${cid}`}>
+                <span className="font-mono-data font-semibold">{cid}</span> in Stage-1 pool
+                {pRank ? ` (#${pRank})` : ""}, reranked below Top-{kCutoff}
+                {rRank ? ` (#${rRank})` : ""}.
+              </p>
+            );
+          })}
+        </div>
+      )}
 
       <div className="divide-y divide-[#E2E8F0]">
         {strategy.hits.length === 0 ? (

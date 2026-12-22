@@ -129,6 +129,13 @@ export interface TokenEfficiencySummary {
   contextual_savings_pct: number;
 }
 
+export interface Stage1Diagnostic {
+  missed_in_pool: string[];
+  in_pool_below_k: string[];
+  pool_ranks: Record<string, number>;
+  reranked_ranks: Record<string, number>;
+}
+
 export interface CompareResponse {
   collection_id: string;
   query_text: string;
@@ -151,6 +158,7 @@ export interface CompareResponse {
   db_latency_ms: number;
   zero_lexical_match: boolean;
   token_efficiency: TokenEfficiencySummary;
+  stage1_diagnostic: Stage1Diagnostic;
   strategies: Record<StrategyId, StrategyResult>;
 }
 

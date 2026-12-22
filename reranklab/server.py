@@ -7,6 +7,7 @@ import hashlib
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -75,11 +76,17 @@ def create_app(
     cfg = settings or load_settings()
     store = storage or create_storage(cfg)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await store.aclose()
+
     app = FastAPI(
         title="reranklab API",
         version=__version__,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
 
     app.state.settings = cfg

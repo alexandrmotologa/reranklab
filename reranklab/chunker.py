@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
@@ -21,6 +22,9 @@ def split_document(doc_title: str, content: str, max_chunk_chars: int = 560) -> 
     heading_stack: list[tuple[int, str]] = []
     sections: list[tuple[str, list[str]]] = []
     current_lines: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
 
     def flush_section() -> None:
         nonlocal current_lines
@@ -31,7 +35,21 @@ def split_document(doc_title: str, content: str, max_chunk_chars: int = 560) -> 
         current_lines = []
 
     for line in lines:
-        match = _HEADING_RE.match(line)
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            current_lines.append(line)
+            continue
+
+        match = None if in_fence else _HEADING_RE.match(line)
         if match:
             flush_section()
             level = len(match.group(1))

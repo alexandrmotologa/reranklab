@@ -103,6 +103,8 @@ class StorageBackend(Protocol):
         window_seconds: int,
     ) -> tuple[bool, int]: ...
 
+    async def aclose(self) -> None: ...
+
 
 class SQLiteStorage:
     """Offline SQLite WAL storage mirroring the isolated reranklab_* Postgres schema."""
@@ -605,6 +607,9 @@ class SQLiteStorage:
             self._conn.commit()
             return (count <= limit, count)
 
+    async def aclose(self) -> None:
+        return None
+
 
 class SupabaseStorage:
     """Supabase PostgREST RPC storage backed by pgvector HNSW and tsvector GIN."""
@@ -619,17 +624,31 @@ class SupabaseStorage:
             "Authorization": f"Bearer {settings.supabase_anon_key}",
             "Content-Type": "application/json",
         }
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=12.0,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+        return self._client
 
     async def _rpc(self, fn: str, payload: dict[str, Any]) -> Any:
         url = f"{self._base_url}/rest/v1/rpc/{fn}"
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            resp = await client.post(url, headers=self._headers, json=payload)
-            if resp.status_code >= 400:
-                detail = resp.text[:240]
-                if "workspace chunk limit" in detail:
-                    raise ValueError(f"Workspace chunk limit ({MAX_WORKSPACE_CHUNKS}) exceeded.")
-                raise RuntimeError(f"Database RPC {fn} failed ({resp.status_code}).")
-            return resp.json()
+        client = self._get_client()
+        resp = await client.post(url, headers=self._headers, json=payload)
+        if resp.status_code >= 400:
+            detail = resp.text[:240]
+            if "workspace chunk limit" in detail:
+                raise ValueError(f"Workspace chunk limit ({MAX_WORKSPACE_CHUNKS}) exceeded.")
+            raise RuntimeError(f"Database RPC {fn} failed ({resp.status_code}).")
+        return resp.json()
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+            self._client = None
 
     async def list_collections(self, workspace_id: str) -> list[CollectionSummary]:
         data = await self._rpc("reranklab_list_collections", {"p_workspace_id": workspace_id})
@@ -790,19 +809,15 @@ class SupabaseStorage:
         expected_chunk_ids: list[str],
         graded_relevance: dict[str, int],
     ) -> None:
-        queries = await self.list_eval_queries(workspace_id, collection_id)
-        existing = next((q for q in queries if q.id == query_id), None)
-        if existing is None or existing.is_seeded:
-            return
-        await self.delete_eval_query(workspace_id, query_id)
-        await self.create_eval_query(
-            workspace_id,
-            existing.model_copy(
-                update={
-                    "expected_chunk_ids": expected_chunk_ids,
-                    "graded_relevance": graded_relevance,
-                }
-            ),
+        await self._rpc(
+            "reranklab_update_query_ground_truth",
+            {
+                "p_workspace_id": workspace_id,
+                "p_collection_id": collection_id,
+                "p_query_id": query_id,
+                "p_expected_chunk_ids": expected_chunk_ids,
+                "p_graded_relevance": graded_relevance,
+            },
         )
 
     async def save_run(

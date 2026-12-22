@@ -244,3 +244,63 @@ def test_benchmark_suite_dynamic_k_and_token_overhead(tmp_path) -> None:
         assert row["rank_status"] in {"improved", "dropped", "same", "recovered", "missed"}
         assert "ctx_rerank_ndcg_at_k" in row
         assert "contextual_savings_pct" in row
+
+
+def test_supabase_storage_uses_atomic_update_rpc_and_reuses_client() -> None:
+    import asyncio
+
+    from reranklab.storage import SupabaseStorage
+
+    settings = Settings(
+        env="test",
+        storage_mode="supabase",
+        sqlite_path=":memory:",
+        supabase_url="https://example.supabase.co",
+        supabase_anon_key="anon-test",
+        cohere_api_key="",
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        ip_salt="test-salt",
+        allowed_origins=("http://localhost:3000",),
+    )
+    store = SupabaseStorage(settings)
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class _FakeResp:
+        status_code = 200
+        text = "1"
+
+        def json(self) -> int:
+            return 1
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.is_closed = False
+
+        async def post(self, url: str, headers=None, json=None):
+            calls.append((url, json))
+            return _FakeResp()
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    fake = _FakeClient()
+    store._client = fake  # type: ignore[assignment]
+
+    async def _run() -> None:
+        await store.update_eval_query_ground_truth(
+            "ws_test_1234",
+            "cloud-sla-runbooks",
+            "q_123",
+            ["sla_01"],
+            {"sla_01": 2},
+        )
+        # Same client reused across calls
+        assert store._get_client() is fake
+        await store.aclose()
+        assert fake.is_closed is True
+
+    asyncio.run(_run())
+    assert len(calls) == 1
+    assert calls[0][0].endswith("/rest/v1/rpc/reranklab_update_query_ground_truth")
+    assert calls[0][1]["p_expected_chunk_ids"] == ["sla_01"]
